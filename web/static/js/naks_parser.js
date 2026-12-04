@@ -23,7 +23,6 @@ async function startNaksParsing() {
         // Показываем секции прогресса и лога
         document.getElementById('progressSection').style.display = 'block';
         document.getElementById('logSection').style.display = 'block';
-        document.getElementById('resultsSection').style.display = 'none';
 
         // Очищаем лог
         document.getElementById('logOutput').innerHTML = '<div class="text-muted">Запуск парсинга...</div>';
@@ -110,7 +109,6 @@ async function checkParsingStatus() {
         if (data.status === 'completed') {
             stopStatusCheck();
             addLog('✅ Парсинг завершен успешно!', 'success');
-            showResults();
             
             // Разблокируем кнопку
             const startBtn = document.getElementById('startParsingBtn');
@@ -238,119 +236,36 @@ function updateLog(output) {
 }
 
 /**
- * Показ результатов парсинга
- */
-async function showResults(data = null) {
-    try {
-        // Если данные не переданы, получаем их
-        if (!data) {
-            const response = await fetch('/api/naks/results');
-            data = await response.json();
-        }
-
-        if (data.success) {
-            const resultsInfo = document.getElementById('resultsInfo');
-            let html = '<div class="row">';
-            let hasFiles = false;
-
-            for (const [key, fileInfo] of Object.entries(data.files)) {
-                if (fileInfo.exists) {
-                    hasFiles = true;
-                    const sizeMB = (fileInfo.size / 1024 / 1024).toFixed(2);
-                    html += `
-                        <div class="col-md-4 mb-3">
-                            <div class="card border-success">
-                                <div class="card-body">
-                                    <h6 class="card-title text-success">
-                                        <i class="fas fa-file-excel me-2"></i>
-                                        ${getFileName(key)}
-                                    </h6>
-                                    <p class="card-text small mb-1">
-                                        <strong>Размер:</strong> ${sizeMB} МБ<br>
-                                        <strong>Изменен:</strong> ${fileInfo.modified}
-                                    </p>
-                                </div>
-                            </div>
-                        </div>
-                    `;
-                }
-            }
-            
-            if (!hasFiles) {
-                html += `
-                    <div class="col-12">
-                        <div class="alert alert-warning">
-                            <i class="fas fa-exclamation-triangle me-2"></i>
-                            Файлы результатов не найдены. Запустите парсинг сначала.
-                        </div>
-                    </div>
-                `;
-            }
-
-            html += '</div>';
-            resultsInfo.innerHTML = html;
-            document.getElementById('resultsSection').style.display = 'block';
-        } else {
-            alert('Ошибка получения результатов: ' + data.message);
-        }
-
-    } catch (error) {
-        console.error('Ошибка получения результатов:', error);
-        alert('Ошибка получения результатов: ' + error.message);
-    }
-}
-
-/**
- * Получение читаемого имени файла
- */
-function getFileName(key) {
-    const names = {
-        'main_file': 'naks_главное.xlsx',
-        'details_file': 'naks_подробнее.xlsx',
-        'merged_file': 'naks_merged.xlsx'
-    };
-    return names[key] || key;
-}
-
-/**
- * Проверка результатов
- */
-async function checkResults() {
-    try {
-        // Показываем индикатор загрузки
-        const btn = event.target.closest('button');
-        const originalText = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Загрузка...';
-        
-        const response = await fetch('/api/naks/results');
-        const data = await response.json();
-        
-        btn.disabled = false;
-        btn.innerHTML = originalText;
-        
-        if (data.success) {
-            showResults(data);
-            // Автоматически загружаем данные для просмотра
-            loadNaksData();
-        } else {
-            alert('Ошибка получения результатов: ' + data.message);
-        }
-    } catch (error) {
-        console.error('Ошибка проверки результатов:', error);
-        alert('Ошибка подключения к серверу: ' + error.message);
-        
-        const btn = event.target.closest('button');
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fas fa-file-excel me-2"></i>Просмотреть результаты';
-    }
-}
-
-/**
  * Загрузка результатов в базу данных
  */
 let loadToDbScriptId = null;
 let loadToDbStatusInterval = null;
+let loadToDbButton = null;
+
+function setLoadToDbButtonLoading(isLoading) {
+    const btn = loadToDbButton || document.querySelector('button[onclick="loadToDatabase()"]');
+    if (!btn) {
+        return;
+    }
+    loadToDbButton = btn;
+    btn.disabled = isLoading;
+    btn.innerHTML = isLoading
+        ? '<i class="fas fa-spinner fa-spin me-2"></i>Загрузка...'
+        : '<i class="fas fa-database me-2"></i>Загрузить в БД';
+}
+
+function hideLoadToDbProgress() {
+    const loadProgressSection = document.getElementById('loadToDbProgressSection');
+    if (loadProgressSection) {
+        loadProgressSection.style.display = 'none';
+    }
+}
+
+function finishLoadToDbUi() {
+    stopLoadToDbStatusCheck();
+    setLoadToDbButtonLoading(false);
+    hideLoadToDbProgress();
+}
 
 async function loadToDatabase() {
     if (!confirm('Загрузить результаты парсинга в базу данных?')) {
@@ -359,10 +274,8 @@ async function loadToDatabase() {
 
     try {
         // Блокируем кнопку
-        const btn = event.target.closest('button');
-        const originalText = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Загрузка...';
+        loadToDbButton = event.target.closest('button');
+        setLoadToDbButtonLoading(true);
         
         // Показываем секцию прогресса загрузки
         const loadProgressSection = document.getElementById('loadToDbProgressSection');
@@ -388,20 +301,13 @@ async function loadToDatabase() {
             startLoadToDbStatusCheck();
         } else {
             addLog('❌ Ошибка запуска загрузки: ' + data.message, 'error');
-            btn.disabled = false;
-            btn.innerHTML = originalText;
-            if (loadProgressSection) {
-                loadProgressSection.style.display = 'none';
-            }
+            finishLoadToDbUi();
         }
         
     } catch (error) {
         console.error('Ошибка загрузки в БД:', error);
         addLog('❌ Ошибка подключения к серверу: ' + error.message, 'error');
-        
-        const btn = event.target.closest('button');
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fas fa-database me-2"></i>Загрузить в БД';
+        finishLoadToDbUi();
     }
 }
 
@@ -434,7 +340,7 @@ async function checkLoadToDbStatus() {
         
         if (!data.success) {
             addLog('❌ Ошибка получения статуса загрузки: ' + data.message, 'error');
-            stopLoadToDbStatusCheck();
+            finishLoadToDbUi();
             return;
         }
         
@@ -449,41 +355,13 @@ async function checkLoadToDbStatus() {
         
         // Проверяем статус выполнения
         if (data.status === 'completed') {
-            stopLoadToDbStatusCheck();
+            finishLoadToDbUi();
             addLog('✅ Загрузка в БД завершена успешно!', 'success');
-            
-            // Разблокируем кнопку
-            const btn = document.querySelector('button[onclick="loadToDatabase()"]');
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = '<i class="fas fa-database me-2"></i>Загрузить в БД';
-            }
-            
-            // Скрываем прогресс
-            const loadProgressSection = document.getElementById('loadToDbProgressSection');
-            if (loadProgressSection) {
-                loadProgressSection.style.display = 'none';
-            }
-            
-            // Показываем сообщение об успехе
             alert('Загрузка в БД завершена успешно!');
             
         } else if (data.status === 'failed') {
-            stopLoadToDbStatusCheck();
+            finishLoadToDbUi();
             addLog('❌ Загрузка в БД завершилась с ошибкой', 'error');
-            
-            // Разблокируем кнопку
-            const btn = document.querySelector('button[onclick="loadToDatabase()"]');
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = '<i class="fas fa-database me-2"></i>Загрузить в БД';
-            }
-            
-            // Скрываем прогресс
-            const loadProgressSection = document.getElementById('loadToDbProgressSection');
-            if (loadProgressSection) {
-                loadProgressSection.style.display = 'none';
-            }
         }
         
     } catch (error) {

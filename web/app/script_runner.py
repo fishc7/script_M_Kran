@@ -350,6 +350,33 @@ class WebScriptRunner:
                 result['success'] = True
                 result['message'] = f"Скрипт {os.path.basename(script_path)} выполнен успешно"
                 self.logger.info(f"[{script_id}] Скрипт выполнен успешно")
+
+        except SystemExit as exit_exc:
+            # Скрипт запущен в потоке сайта и вызывает sys.exit().
+            # SystemExit не является Exception, поэтому без этого статус навсегда остаётся running.
+            sys.argv = original_argv
+            try:
+                logging.getLogger().removeHandler(web_handler)
+            except Exception:
+                pass
+            try:
+                result['output'] = captured_output.getvalue()
+            except Exception:
+                result['output'] = ''
+            try:
+                result['errors'] = captured_errors.getvalue()
+            except Exception:
+                result['errors'] = ''
+
+            code = exit_exc.code
+            if code in (None, 0):
+                result['success'] = True
+                result['message'] = f"Скрипт {os.path.basename(script_path)} выполнен успешно"
+                self.logger.info(f"[{script_id}] Скрипт завершился через sys.exit(0)")
+            else:
+                result['success'] = False
+                result['message'] = f"Скрипт {os.path.basename(script_path)} завершился с кодом {code}"
+                self.logger.warning(f"[{script_id}] Скрипт завершился через sys.exit({code})")
             
         except Exception as e:
             # Восстанавливаем оригинальные аргументы командной строки
@@ -433,6 +460,27 @@ class WebScriptRunner:
                     self.logger.info(f"[{script_id}] Скрипт завершился успешно")
                 else:
                     self.logger.error(f"[{script_id}] Скрипт завершился с ошибкой: {result['message']}")
+
+            except SystemExit as exit_exc:
+                code = exit_exc.code
+                success = code in (None, 0)
+                self.logger.info(f"[{script_id}] Поток завершён через sys.exit({code})")
+                with self._scripts_lock:
+                    current = self.running_scripts.get(script_id, {})
+                    self.running_scripts[script_id] = {
+                        'success': success,
+                        'output': current.get('output', ''),
+                        'errors': current.get('errors', ''),
+                        'message': (
+                            'Скрипт выполнен успешно'
+                            if success
+                            else f'Скрипт завершился с кодом {code}'
+                        ),
+                        'progress': 100,
+                        'status': 'completed' if success else 'failed',
+                        'live_log': current.get('live_log', []),
+                        'start_time': current.get('start_time', time.time())
+                    }
                     
             except Exception as e:
                 self.logger.error(f"[{script_id}] Исключение при запуске: {str(e)}")
