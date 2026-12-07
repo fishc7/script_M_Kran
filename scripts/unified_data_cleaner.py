@@ -8,10 +8,26 @@
 
 import sqlite3
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 import re
 import logging
+
+def table_columns(conn, table_name="wl_report_smr"):
+    """Имена столбцов таблицы."""
+    rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+    return [row[1] for row in rows]
+
+
+def columns_present(conn, names, logger=None):
+    """Оставляет только столбцы, которые реально есть в таблице."""
+    existing = set(table_columns(conn))
+    present = [name for name in names if name in existing]
+    missing = [name for name in names if name not in existing]
+    if missing and logger is not None:
+        logger.info("Столбцы отсутствуют и пропущены: " + ", ".join(missing))
+    return present
+
 
 def setup_logging():
     """Настройка логирования"""
@@ -55,6 +71,17 @@ def is_date_value(value):
     
     if not value_str:
         return False
+
+    # Excel хранит дату числом дней от 1899-12-30: 45847 = 09.07.2025.
+    # Пятизначный номер в диапазоне журнала — такая дата. Клейма вроде 8963 короче.
+    if re.fullmatch(r"\d{5}(?:\.0+)?", value_str):
+        serial = int(float(value_str))
+        try:
+            parsed = datetime(1899, 12, 30) + timedelta(days=serial)
+        except OverflowError:
+            parsed = None
+        if parsed is not None and 2020 <= parsed.year <= 2035:
+            return True
     
     # Паттерны для распознавания дат
     date_patterns = [
@@ -404,8 +431,10 @@ def clean_multiple_columns(conn, logger):
         'НЕ ТОГО ИСПОЛНЕНИЯ'
     ]
     
-    # Столбцы для очистки
-    columns_to_clean = ['КЛЕЙМО_1', 'Ревизия', 'Unnamed:_16']
+    # Столбцы для очистки. Unnamed:_16 запрашивается только если он есть в таблице.
+    columns_to_clean = columns_present(
+        conn, ['КЛЕЙМО_1', 'Ревизия', 'Unnamed:_16'], logger
+    )
     
     logger.info(f"Список нежелательных данных ({len(unwanted_data)} элементов):")
     for i, data in enumerate(unwanted_data[:10], 1):
@@ -544,23 +573,23 @@ def create_factual_kleimo_column(conn, logger):
         else:
             logger.info("Столбец Фактическое_Клеймо уже существует!")
         
-        # Получаем все данные из приоритетных столбцов
-        query = '''
-        SELECT rowid, "Unnamed:_16", "Ревизия", "КЛЕЙМО_1", "Факт", "КЛЕЙМО"
-        FROM wl_report_smr
-        '''
+        # Приоритет: Unnamed:_16, Ревизия, КЛЕЙМО_1, Факт, КЛЕЙМО.
+        # Отсутствующий столбец, в том числе Unnamed:_16, в запрос не попадает.
+        priority_columns = columns_present(
+            conn,
+            ['Unnamed:_16', 'Ревизия', 'КЛЕЙМО_1', 'Факт', 'КЛЕЙМО'],
+            logger,
+        )
+        if not priority_columns:
+            logger.error("Нет столбцов-источников для Фактическое_Клеймо")
+            return 0
+
+        quoted = ", ".join(f'"{column}"' for column in priority_columns)
+        query = f'SELECT rowid, {quoted} FROM wl_report_smr'
         df = pd.read_sql_query(query, conn)
         
         logger.info(f"Обрабатываем {len(df)} записей...")
-        
-        # Приоритеты столбцов:
-        # 1. Unnamed:_16 (приоритет 1)
-        # 2. Ревизия (приоритет 2) 
-        # 3. КЛЕЙМО_1 (приоритет 3)
-        # 4. Факт (приоритет 4)
-        # 5. КЛЕЙМО (приоритет 5)
-        
-        priority_columns = ['Unnamed:_16', 'Ревизия', 'КЛЕЙМО_1', 'Факт', 'КЛЕЙМО']
+        logger.info("Источники по приоритету: " + ", ".join(priority_columns))
         
         filled_count = 0
         source_stats = {col: 0 for col in priority_columns}
@@ -633,7 +662,11 @@ def get_final_statistics(conn, logger):
     logger.info("=" * 80)
     
     cursor = conn.cursor()
-    columns_to_check = ['КЛЕЙМО', 'Факт', 'КЛЕЙМО_1', 'Ревизия', 'Unnamed:_16', 'Фактическое_Клеймо']
+    columns_to_check = columns_present(
+        conn,
+        ['КЛЕЙМО', 'Факт', 'КЛЕЙМО_1', 'Ревизия', 'Unnamed:_16', 'Фактическое_Клеймо'],
+        logger,
+    )
     
     logger.info("Статистика по столбцам:")
     logger.info("-" * 60)

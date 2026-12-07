@@ -47,6 +47,7 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from script_runner import init_script_runner, get_script_runner
+import fio_svar_import
 
 # Настраиваем пути для Flask
 template_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'templates')
@@ -462,25 +463,41 @@ ETL_CATEGORIES = {
                 'target_table': 'logs_lnk',
                 'data_type': 'Результаты контроля качества (ВИК, РК), статусы дефектов'
             },
+            'load_lnk_norrexim.py': {
+                'description': 'Журнал НК НГС Норрексим — та же обработка, догрузка в logs_lnk',
+                'source_files': ['Журнал ТТ АО _Норрексим Рус_*.xlsx'],
+                'source_folder': 'D:/МК_Кран/МК_Кран_Кингесеп/НОРРЕКСИМ/ЛНК_Норрексим/НГС/Журнал_НК_Норрексим',
+                'target_table': 'logs_lnk',
+                'data_type': 'Журнал НГС Норрексим — вставка строк после журнала НГС и до журнала АКС'
+            },
             'load_lnk_nk_aks.py': {
                 'description': 'Журнал НК АКС - результаты контроля качества',
                 'source_files': ['LOG_М-КРАН_RT_ТТ*.xlsx', '*.xlsb', '*.csv'],
                 'source_folder': 'D:/МК_Кран/МК_Кран_Кингесеп/НК_АКС',
                 'target_table': 'logs_lnk',
-                'data_type': 'Журнал М-Кран RT/ТТ — вставка строк (после журнала НГС)'
+                'data_type': 'Журнал М-Кран RT/ТТ — вставка строк (после журнала НГС и Норрексим)'
             },
             'run_full_logs_lnk_update.py': {
                 'description': 'Полное обновление журнала НК',
-                'source_files': ['Журнал ЛНК_*.xlsx', 'LOG_М-КРАН_RT_ТТ* (.xlsx/.xls/.xlsb/.csv)'],
-                'source_folder': 'НК/Журнал и НК_АКС',
+                'source_files': [
+                    'Журнал ЛНК_*.xlsx',
+                    'Журнал ТТ АО _Норрексим Рус_*.xlsx',
+                    'LOG_М-КРАН_RT_ТТ* (.xlsx/.xls/.xlsb/.csv)',
+                ],
+                'source_folder': 'НК/Журнал, Журнал_НК_Норрексим и НК_АКС',
                 'target_table': 'logs_lnk',
-                'data_type': 'Цепочка: load_lnk_data.py → load_lnk_nk_aks.py',
+                'data_type': 'Цепочка: load_lnk_data.py → load_lnk_norrexim.py → load_lnk_nk_aks.py',
                 'exclude_from_bulk_daily': True,
             },
             'run_startup_etl.py': {
                 'description': 'Обновить данные при запуске',
-                'source_files': ['Журнал ЛНК_*.xlsx', 'LOG_М-КРАН_RT_ТТ*', 'Журнал сварочных работ.xlsx'],
-                'source_folder': 'НК/Журнал, НК_АКС, ОГС/Журналы',
+                'source_files': [
+                    'Журнал ЛНК_*.xlsx',
+                    'Журнал ТТ АО _Норрексим Рус_*.xlsx',
+                    'LOG_М-КРАН_RT_ТТ*',
+                    'Журнал сварочных работ.xlsx',
+                ],
+                'source_folder': 'НК/Журнал, Журнал_НК_Норрексим, НК_АКС, ОГС/Журналы',
                 'target_table': 'logs_lnk, wl_china, condition_weld, сварено_сварщиком',
                 'data_type': 'Журналы НК, WELDLOG, очистка префиксов, синхронизация и итоговые таблицы',
                 'exclude_from_bulk_daily': True,
@@ -500,7 +517,7 @@ ETL_CATEGORIES = {
                 'data_type': 'Реестр переданных заключений по неразрушающему контролю от НГС Эксперт'
             },
             'load_wl_report_smr_web.py': {
-                'description': '📋 Отчеты мастеров СМР (площадка)',
+                'description': '📋 Отчеты мастеров СМР (площадка, инкрементно)',
                 'source_files': ['Сварка *.xlsx'],
                 'source_folder': 'D:/МК_Кран/МК_Кран_Кингесеп/СМР/отчет_площадка/сварка',
                 'target_table': 'wl_report_smr',
@@ -1843,7 +1860,8 @@ def get_etl_priority(script_name):
         # EXTRACT этап - ЕЖЕДНЕВНЫЕ скрипты (приоритет 1-10)
         'run_startup_etl.py': 0.5,                # Полная цепочка при запуске
         'load_lnk_data.py': 1,                    # Журнал НК НГС - результаты контроля качества
-        'run_full_logs_lnk_update.py': 1.25,      # Полное обновление журнала НК (НГС + АКС)
+        'run_full_logs_lnk_update.py': 1.25,      # Полное обновление журнала НК (НГС + Норрексим + АКС)
+        'load_lnk_norrexim.py': 1.4,              # Журнал НГС Норрексим → logs_lnk
         'load_lnk_nk_aks.py': 1.5,               # Журнал НК АКС → logs_lnk
         'load_staff_titles_M_Kran.py': 2,         # Расстановка персонала М_Кран по участкам
         'load_ndt_findings_transmission_register.py': 3,  # Реестр заключений НГС Эксперт
@@ -1882,9 +1900,6 @@ def index():
     # Получаем статистику из logs_lnk
     logs_stats = get_logs_lnk_stats()
     
-    # Получаем последние активности
-    recent_activities = get_recent_activities()
-    
     # Получаем количество дубликатов
     duplicates_count = get_duplicates_count()
     
@@ -1906,7 +1921,6 @@ def index():
     return render_template('index.html', 
                          db_stats=db_stats,
                          logs_stats=logs_stats,
-                         recent_activities=recent_activities,
                          duplicates_count=duplicates_count,
                          uptime=uptime,
                          titles_list=titles_list,
@@ -2579,6 +2593,70 @@ def run_script():
         script_name = os.path.basename(script_path) if script_path else 'Неизвестный скрипт'
         log_activity('Ошибка запуска', f'Ошибка при запуске скрипта: {script_name}', 'exclamation-triangle')
         return jsonify({'success': False, 'message': f'Ошибка запуска: {e}'})
+
+
+def _smr_header_module():
+    import importlib.util
+    module_path = os.path.join(Config.PROJECT_ROOT, "scripts", "data_loaders", "wl_report_smr_headers.py")
+    spec = importlib.util.spec_from_file_location("wl_report_smr_headers", module_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Не найден модуль заголовков: {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _smr_report_paths():
+    db_path = os.path.join(Config.PROJECT_ROOT, "database", "BD_Kingisepp", "M_Kran_Kingesepp.db")
+    excel_dir = os.path.join(
+        os.path.dirname(Config.PROJECT_ROOT),
+        "МК_Кран_Кингесеп",
+        "СМР",
+        "отчет_площадка",
+        "сварка",
+    )
+    return excel_dir, db_path
+
+
+@app.route('/api/wl_report_smr/header_map', methods=['GET'])
+def wl_report_smr_header_map_preview():
+    """Заголовки свежего отчёта и сохранённое сопоставление со столбцами базы."""
+    try:
+        excel_dir, db_path = _smr_report_paths()
+        if not os.path.exists(excel_dir):
+            return jsonify({'success': False, 'message': f'Папка отчётов не найдена: {excel_dir}'}), 404
+        if not os.path.exists(db_path):
+            return jsonify({'success': False, 'message': f'База не найдена: {db_path}'}), 404
+        preview = _smr_header_module().preview_header_map(excel_dir, db_path)
+        preview['success'] = True
+        return jsonify(preview)
+    except Exception as exc:
+        logger.error(f"Ошибка просмотра заголовков отчёта СМР: {exc}")
+        return jsonify({'success': False, 'message': str(exc)}), 400
+
+
+@app.route('/api/wl_report_smr/header_map', methods=['POST'])
+def wl_report_smr_header_map_save():
+    """Сохраняет выбор сопоставления заголовков до следующей загрузки."""
+    try:
+        data = request.get_json(silent=True) or {}
+        choices = data.get('mappings') or []
+        excel_dir, db_path = _smr_report_paths()
+        if not os.path.exists(db_path):
+            return jsonify({'success': False, 'message': f'База не найдена: {db_path}'}), 404
+        module = _smr_header_module()
+        preview = module.preview_header_map(excel_dir, db_path)
+        choice_keys = {str(item.get('header_key') or '') for item in choices}
+        reserved = [
+            item['target'] for item in preview['columns']
+            if item['header_key'] not in choice_keys and item['target'] and item['target'] != '__skip__'
+        ]
+        saved = module.save_header_choices(db_path, choices, reserved)
+        return jsonify({'success': True, 'saved': saved})
+    except Exception as exc:
+        logger.error(f"Ошибка сохранения сопоставления заголовков: {exc}")
+        return jsonify({'success': False, 'message': str(exc)}), 400
+
 
 @app.route('/run_etl_stage', methods=['POST'])
 def run_etl_stage():
@@ -9905,36 +9983,249 @@ def api_add_fio_svar():
         if not data or 'ФИО' not in data:
             return jsonify({'success': False, 'message': 'Не указано ФИО для добавления'})
         
-        fio_text = data['ФИО'].strip()
-        if not fio_text:
-            return jsonify({'success': False, 'message': 'ФИО не может быть пустым'})
-        
+        fio_text = fio_svar_import.fio_display(data.get('ФИО'))
+        if not fio_text or not fio_svar_import._looks_like_name(fio_text):
+            return jsonify({'success': False, 'message': 'Укажите ФИО'})
+
         conn = get_db_connection()
         if not conn:
             return jsonify({'success': False, 'message': 'Ошибка подключения к базе данных'})
-        
-        cursor = conn.cursor()
-        
-        # Проверяем, не существует ли уже такое ФИО
-        cursor.execute('SELECT id_fio FROM ФИО_свар WHERE ФИО = ?', (fio_text,))
-        existing = cursor.fetchone()
-        if existing:
+
+        try:
+            existing_id = _find_existing_fio_id(conn, fio_text)
+            if existing_id is not None:
+                return jsonify({
+                    'success': True,
+                    'already_exists': True,
+                    'id_fio': existing_id,
+                    'message': 'Такое ФИО уже есть в базе'
+                })
+
+            cursor = conn.cursor()
+            cursor.execute('INSERT INTO "ФИО_свар" ("ФИО") VALUES (?)', (fio_text,))
+            new_id = cursor.lastrowid
+            conn.commit()
+        finally:
             conn.close()
-            return jsonify({'success': True, 'id_fio': existing[0], 'message': 'ФИО уже существует'})
-        
-        # Добавляем новое ФИО
-        cursor.execute('INSERT INTO ФИО_свар (ФИО) VALUES (?)', (fio_text,))
-        new_id = cursor.lastrowid
-        
-        conn.commit()
-        conn.close()
-        
+
         logger.info(f'Добавлено новое ФИО: {fio_text} с ID: {new_id}')
-        return jsonify({'success': True, 'id_fio': new_id, 'message': 'ФИО успешно добавлено'})
-        
+        return jsonify({
+            'success': True,
+            'already_exists': False,
+            'id_fio': new_id,
+            'message': 'ФИО успешно добавлено'
+        })
+
     except Exception as e:
         logger.error(f'Ошибка добавления ФИО: {e}')
         return jsonify({'success': False, 'message': str(e)})
+
+
+def _fio_header_row_from_request():
+    """Номер строки заголовков. Пустое поле — пользователь ещё не указал строку."""
+    raw = (request.form.get('header_row') or '').strip()
+    if not raw:
+        return None
+    try:
+        header_row = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError('Номер строки заголовков должен быть целым числом')
+    if header_row < 1 or header_row > 200:
+        raise ValueError('Номер строки заголовков должен быть от 1 до 200')
+    return header_row
+
+
+def _fio_svar_writable_columns(conn):
+    cursor = conn.cursor()
+    cursor.execute('PRAGMA table_info("ФИО_свар")')
+    columns = []
+    for row in cursor.fetchall():
+        if row['pk']:
+            continue
+        name = row['name']
+        if name and '"' not in name:
+            columns.append(name)
+    return columns
+
+
+def _find_existing_fio_id(conn, fio_text):
+    key = fio_svar_import.fio_key(fio_text)
+    if not key:
+        return None
+    cursor = conn.cursor()
+    cursor.execute('SELECT id_fio, "ФИО" FROM "ФИО_свар"')
+    for row in cursor.fetchall():
+        if fio_svar_import.fio_key(row['ФИО']) == key:
+            return row['id_fio']
+    return None
+
+
+def _read_fio_excel_from_request(require_header=True):
+    upload = request.files.get('file')
+    if upload is None or not upload.filename:
+        return None, jsonify({'success': False, 'message': 'Выберите файл Excel или CSV'})
+    sheet = (request.form.get('sheet') or '').strip() or None
+    raw = upload.read()
+    try:
+        header_row = _fio_header_row_from_request()
+        if header_row is None and require_header:
+            raise ValueError('Укажите номер строки заголовков')
+        if header_row is None:
+            sheets = fio_svar_import.list_sheets(raw, upload.filename)
+            if sheet and sheet not in sheets:
+                raise ValueError(f'Лист «{sheet}» не найден')
+            return {
+                'df': None,
+                'sheets': sheets,
+                'sheet': sheet if sheet in sheets else sheets[0],
+                'header_row': None,
+            }, None
+        dataframe, sheets, used_sheet = fio_svar_import.load_table(
+            raw,
+            upload.filename,
+            sheet,
+            header_row,
+        )
+    except ValueError as error:
+        return None, jsonify({'success': False, 'message': str(error)})
+    return {
+        'df': dataframe,
+        'sheets': sheets,
+        'sheet': used_sheet,
+        'header_row': header_row,
+    }, None
+
+
+@app.route('/api/fio_svar/excel/inspect', methods=['POST'])
+def api_fio_svar_excel_inspect():
+    """Листы и столбцы загруженного файла для сопоставления с ФИО_свар."""
+    try:
+        loaded, error_response = _read_fio_excel_from_request(require_header=False)
+        if error_response is not None:
+            return error_response
+
+        if loaded['df'] is None:
+            conn = get_db_connection()
+            if not conn:
+                return jsonify({'success': False, 'message': 'Ошибка подключения к базе данных'})
+            try:
+                target_columns = _fio_svar_writable_columns(conn)
+            finally:
+                conn.close()
+            return jsonify({
+                'success': True,
+                'needs_header_row': True,
+                'sheets': loaded['sheets'],
+                'sheet': loaded['sheet'],
+                'columns': [],
+                'suggested_column': None,
+                'target_columns': target_columns,
+            })
+
+        columns = fio_svar_import.column_preview(loaded['df'])
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({'success': False, 'message': 'Ошибка подключения к базе данных'})
+        try:
+            target_columns = _fio_svar_writable_columns(conn)
+        finally:
+            conn.close()
+
+        return jsonify({
+            'success': True,
+            'needs_header_row': False,
+            'header_row': loaded['header_row'],
+            'sheets': loaded['sheets'],
+            'sheet': loaded['sheet'],
+            'columns': columns,
+            'suggested_column': fio_svar_import.suggest_fio_column(columns),
+            'target_columns': target_columns,
+        })
+    except Exception as error:
+        logger.error(f'Ошибка чтения Excel для ФИО_свар: {error}')
+        return jsonify({'success': False, 'message': 'Не удалось прочитать файл'})
+
+
+@app.route('/api/fio_svar/excel/import', methods=['POST'])
+def api_fio_svar_excel_import():
+    """Добавляет ФИО из выбранного столбца Excel, пропуская дубли."""
+    try:
+        excel_column = (request.form.get('excel_column') or '').strip()
+        target_column = (request.form.get('target_column') or 'ФИО').strip()
+        dry_run = (request.form.get('dry_run') or '1').strip().lower() not in ('0', 'false', 'no')
+        if not excel_column:
+            return jsonify({'success': False, 'message': 'Выберите столбец с ФИО в файле'})
+
+        loaded, error_response = _read_fio_excel_from_request()
+        if error_response is not None:
+            return error_response
+
+        values, file_stats = fio_svar_import.collect_unique(loaded['df'], excel_column)
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({'success': False, 'message': 'Ошибка подключения к базе данных'})
+
+        try:
+            writable = _fio_svar_writable_columns(conn)
+            if target_column not in writable:
+                return jsonify({'success': False, 'message': 'Выберите столбец таблицы ФИО_свар'})
+
+            cursor = conn.cursor()
+            cursor.execute('SELECT "ФИО" FROM "ФИО_свар"')
+            existing_keys = set()
+            for row in cursor.fetchall():
+                key = fio_svar_import.fio_key(row['ФИО'])
+                if key:
+                    existing_keys.add(key)
+
+            new_values = []
+            existing_values = []
+            for value in values:
+                if fio_svar_import.fio_key(value) in existing_keys:
+                    existing_values.append(value)
+                else:
+                    new_values.append(value)
+
+            added = 0
+            if not dry_run and new_values:
+                cursor.executemany(
+                    f'INSERT INTO "ФИО_свар" ("{target_column}") VALUES (?)',
+                    [(value,) for value in new_values],
+                )
+                added = len(new_values)
+                conn.commit()
+                logger.info(
+                    'Импорт ФИО_свар: лист %s, столбец %s -> %s, добавлено %s, пропущено дублей %s',
+                    loaded['sheet'],
+                    excel_column,
+                    target_column,
+                    added,
+                    len(existing_values),
+                )
+        finally:
+            conn.close()
+
+        return jsonify({
+            'success': True,
+            'dry_run': dry_run,
+            'sheet': loaded['sheet'],
+            'excel_column': excel_column,
+            'target_column': target_column,
+            'total_rows': file_stats['rows'],
+            'empty_skipped': file_stats['empty'],
+            'duplicates_in_file': file_stats['duplicates_in_file'],
+            'unique': len(values),
+            'already_in_db': len(existing_values),
+            'to_add': len(new_values),
+            'added': added,
+            'preview_new': new_values[:40],
+            'preview_existing': existing_values[:20],
+        })
+    except ValueError as error:
+        return jsonify({'success': False, 'message': str(error)})
+    except Exception as error:
+        logger.error(f'Ошибка импорта ФИО_свар из Excel: {error}')
+        return jsonify({'success': False, 'message': 'Не удалось загрузить ФИО'})
 
 @app.route('/api/fio_svar/<int:fio_id>', methods=['GET'])
 def api_get_fio_svar(fio_id):

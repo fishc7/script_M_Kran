@@ -3,16 +3,17 @@
 Одно обновление данных при запуске, в том порядке, что раньше нажимали вручную.
 
 1. Журнал НК НГС
-2. Журнал НК АКС
-3. Данные китайских подрядчиков WELDLOG
-4. Очистка префиксов S/F в logs_lnk, столбец Номер_стыка
-5. Очистка префиксов S/F в wl_china, столбец Номер_сварного_шва
-6. Синхронизация pipeline ↔ wl_china
-7. Очистка журнала ремонта сварных швов
-8. Синхронизация журнала ремонта швов
-9. Обновление wl_china из основнаяНК
-10. Последнее состояние сварных швов
-11. Таблица «сварено сварщиком»
+2. Журнал НК НГС Норрексим
+3. Журнал НК АКС
+4. Данные китайских подрядчиков WELDLOG
+5. Очистка префиксов S/F в logs_lnk, столбец Номер_стыка
+6. Очистка префиксов S/F в wl_china, столбец Номер_сварного_шва
+7. Синхронизация pipeline ↔ wl_china
+8. Очистка журнала ремонта сварных швов
+9. Синхронизация журнала ремонта швов
+10. Обновление wl_china из основнаяНК
+11. Последнее состояние сварных швов
+12. Таблица «сварено сварщиком»
 
 Если шаг не выполнился, следующие не запускаются.
 Очистка префиксов пишет в столбец _Номер_сварного_шва_без_S_F_ режимом «только очистка».
@@ -140,6 +141,9 @@ def run_startup_etl():
             sys.path.insert(0, util_dir)
         from logs_lnk_etl_lock import LogsLnkEtlLock
 
+    norrexim = _import_file(
+        'startup_load_lnk_norrexim', os.path.join(_THIS_DIR, 'load_lnk_norrexim.py')
+    )
     aks = _import_file('startup_load_lnk_nk_aks', os.path.join(_THIS_DIR, 'load_lnk_nk_aks.py'))
 
     lock = LogsLnkEtlLock(db_path)
@@ -150,22 +154,27 @@ def run_startup_etl():
         return False
 
     try:
-        if not _step('ШАГ 1/11. Журнал НК НГС', lambda: loaders.load_data(use_etl_lock=False)):
+        if not _step('ШАГ 1/12. Журнал НК НГС', lambda: loaders.load_data(use_etl_lock=False)):
             return False
-        if not _step('ШАГ 2/11. Журнал НК АКС', aks.load_nk_aks_into_logs_lnk):
+        if not _step(
+            'ШАГ 2/12. Журнал НК НГС Норрексим',
+            lambda: norrexim.load_norrexim_into_logs_lnk(db_path),
+        ):
+            return False
+        if not _step('ШАГ 3/12. Журнал НК АКС', aks.load_nk_aks_into_logs_lnk):
             return False
 
         wl_china = _import_file('startup_load_wl_china', os.path.join(_THIS_DIR, 'load_wl_china.py'))
-        if not _step('ШАГ 3/11. Данные китайских подрядчиков WELDLOG', wl_china.main):
+        if not _step('ШАГ 4/12. Данные китайских подрядчиков WELDLOG', wl_china.main):
             return False
 
         if not _step(
-            'ШАГ 4/11. Очистка префиксов S/F в журнале НК (Номер_стыка)',
+            'ШАГ 5/12. Очистка префиксов S/F в журнале НК (Номер_стыка)',
             lambda: _clean_prefixes(db_path, 'logs_lnk', 'Номер_стыка'),
         ):
             return False
         if not _step(
-            'ШАГ 5/11. Очистка префиксов S/F в WELDLOG (Номер_сварного_шва)',
+            'ШАГ 6/12. Очистка префиксов S/F в WELDLOG (Номер_сварного_шва)',
             lambda: _clean_prefixes(db_path, 'wl_china', 'Номер_сварного_шва'),
         ):
             return False
@@ -175,7 +184,7 @@ def run_startup_etl():
             os.path.join(_PROJECT_ROOT, 'scripts', 'maintenance', 'sync_pipeline_wl_china.py'),
         )
         if not _step(
-            'ШАГ 6/11. Синхронизация pipeline и wl_china',
+            'ШАГ 7/12. Синхронизация pipeline и wl_china',
             lambda: sync_mod.PipelineWLChinaSync().run_sync(dry_run=False),
         ):
             return False
@@ -185,7 +194,7 @@ def run_startup_etl():
             os.path.join(_PROJECT_ROOT, 'scripts', 'data_cleaners', 'clean_weld_repair_log.py'),
         )
         if not _step(
-            'ШАГ 7/11. Очистка журнала ремонта сварных швов',
+            'ШАГ 8/12. Очистка журнала ремонта сварных швов',
             lambda: repair_clean.clean_weld_repair_log(assume_yes=True),
         ):
             return False
@@ -194,21 +203,21 @@ def run_startup_etl():
             'startup_sync_weld_repair_log',
             os.path.join(_PROJECT_ROOT, 'scripts', 'data_cleaners', 'sync_weld_repair_log.py'),
         )
-        if not _step('ШАГ 8/11. Синхронизация журнала ремонта швов', repair_sync.sync_weld_repair_log):
+        if not _step('ШАГ 9/12. Синхронизация журнала ремонта швов', repair_sync.sync_weld_repair_log):
             return False
 
         osnovnaya = _import_file(
             'startup_update_wl_china_from_osnovnaya_nk',
             os.path.join(_PROJECT_ROOT, 'scripts', 'data_cleaners', 'update_wl_china_from_osnovnaya_nk.py'),
         )
-        if not _step('ШАГ 9/11. Обновление wl_china из основнаяНК', osnovnaya.main):
+        if not _step('ШАГ 10/12. Обновление wl_china из основнаяНК', osnovnaya.main):
             return False
 
         condition = _import_file(
             'startup_create_condition_weld_table',
             os.path.join(_THIS_DIR, 'create_condition_weld_table.py'),
         )
-        if not _step('ШАГ 10/11. Последнее состояние сварных швов', condition.main):
+        if not _step('ШАГ 11/12. Последнее состояние сварных швов', condition.main):
             return False
 
         svarenno = _import_file(
@@ -220,7 +229,7 @@ def run_startup_etl():
             creator = svarenno.SvarennoSvarshchikomCreator()
             return creator.run_creation()
 
-        if not _step('ШАГ 11/11. Таблица «сварено сварщиком»', _build_svarenno):
+        if not _step('ШАГ 12/12. Таблица «сварено сварщиком»', _build_svarenno):
             return False
 
         print('')

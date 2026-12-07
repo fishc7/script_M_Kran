@@ -60,7 +60,7 @@
                             <i class="fas fa-book me-2"></i>
                             Полное обновление журнала НК
                         </button>
-                        <small class="text-muted d-block text-center mt-1">Сначала журнал НГС, затем журнал АКС</small>
+                        <small class="text-muted d-block text-center mt-1">Сначала журнал НГС, затем журнал НГС Норрексим, затем журнал АКС</small>
                     </div>
                 </div>
             </div>
@@ -714,7 +714,7 @@ function runStartupEtl() {
         showNotification('Не задан путь к обновлению данных', 'error');
         return;
     }
-    if (!confirm('Запустить обновление данных?\n\n1. Журнал НК НГС\n2. Журнал НК АКС\n3. Данные китайских подрядчиков\n4. Очистка префиксов S/F в журнале и в WELDLOG\n5. Синхронизация pipeline и wl_china\n6. Очистка и синхронизация журнала ремонта\n7. Обновление wl_china из основнаяНК\n8. Последнее состояние сварных швов\n9. Таблица «сварено сварщиком»\n\nЕсли шаг не выполнится, следующие не запустятся.')) {
+    if (!confirm('Запустить обновление данных?\n\n1. Журнал НК НГС\n2. Журнал НК НГС Норрексим\n3. Журнал НК АКС\n4. Данные китайских подрядчиков\n5. Очистка префиксов S/F в журнале и в WELDLOG\n6. Синхронизация pipeline и wl_china\n7. Очистка и синхронизация журнала ремонта\n8. Обновление wl_china из основнаяНК\n9. Последнее состояние сварных швов\n10. Таблица «сварено сварщиком»\n\nЕсли шаг не выполнится, следующие не запустятся.')) {
         return;
     }
     clearEtlLastRunHighlight();
@@ -750,7 +750,7 @@ function runFullLogsLnkJournalUpdate() {
         showNotification('Не задан путь к скрипту полного обновления журнала', 'error');
         return;
     }
-    if (!confirm('Запустить полное обновление журнала НК?\n\n1) Журнал НГС\n2) Журнал АКС')) {
+    if (!confirm('Запустить полное обновление журнала НК?\n\n1) Журнал НГС\n2) Журнал НГС Норрексим\n3) Журнал АКС')) {
         return;
     }
     clearEtlLastRunHighlight();
@@ -779,6 +779,135 @@ function runFullLogsLnkJournalUpdate() {
     });
 }
 
+let smrHeaderMapContext = null;
+
+function startMappedScript(scriptPath, scriptButton) {
+    setEtlLastRunHighlight(scriptButton);
+    showLoading();
+    showNotification('Запуск скрипта...', 'info');
+    fetch('/run_script', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ script_path: scriptPath })
+    })
+    .then(response => response.json())
+    .then(data => {
+        hideLoading();
+        if (data.success) {
+            showNotification('Скрипт успешно запущен! ID: ' + data.script_id, 'success');
+            if (data.script_id) {
+                monitorScriptStatus(data.script_id);
+            }
+        } else {
+            showNotification('Ошибка при запуске скрипта: ' + data.message, 'error');
+        }
+    })
+    .catch(error => {
+        hideLoading();
+        showNotification('Ошибка при запуске скрипта: ' + error, 'error');
+    });
+}
+
+function openSmrHeaderMap(scriptPath, scriptButton) {
+    showLoading();
+    fetch('/api/wl_report_smr/header_map')
+    .then(response => response.json())
+    .then(data => {
+        hideLoading();
+        if (!data.success) {
+            showNotification(data.message || 'Не удалось прочитать заголовки', 'error');
+            return;
+        }
+        if (!data.needs_choice) {
+            if (confirm('Запустить загрузку отчёта мастеров?\n\n' + data.file_name + ', лист «' + data.sheet + '»')) {
+                startMappedScript(scriptPath, scriptButton);
+            }
+            return;
+        }
+        smrHeaderMapContext = { scriptPath: scriptPath, scriptButton: scriptButton, data: data };
+        const intro = document.getElementById('smrHeaderMapIntro');
+        intro.textContent = 'Файл ' + data.file_name + ', лист «' + data.sheet + '». Для новых заголовков выберите столбец базы. Выбор сохранится до следующей загрузки.';
+        function escapeHtml(text) {
+            return String(text || '').replace(/[&<>"']/g, function (ch) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+            });
+        }
+        const body = document.getElementById('smrHeaderMapBody');
+        body.innerHTML = '';
+        const options = ['<option value="">— выберите —</option>',
+            '<option value="__new__">Новый столбец</option>',
+            '<option value="__skip__">Не загружать</option>'];
+        (data.db_columns || []).forEach(function (name) {
+            options.push('<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>');
+        });
+        data.unknown.forEach(function (column) {
+            const row = document.createElement('tr');
+            row.innerHTML =
+                '<td>' + escapeHtml(column.header) + '</td>' +
+                '<td class="text-muted">' + escapeHtml(column.sample || '') + '</td>' +
+                '<td><select class="form-select form-select-sm smr-map-select" data-header-key="' +
+                escapeHtml(column.header_key) + '" data-source-header="' +
+                escapeHtml(column.source_header) + '">' + options.join('') + '</select></td>';
+            body.appendChild(row);
+        });
+        const modal = new bootstrap.Modal(document.getElementById('smrHeaderMapModal'));
+        modal.show();
+    })
+    .catch(error => {
+        hideLoading();
+        showNotification('Ошибка чтения заголовков: ' + error, 'error');
+    });
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    const saveButton = document.getElementById('smrHeaderMapSave');
+    if (!saveButton) {
+        return;
+    }
+    saveButton.addEventListener('click', function () {
+        const selects = document.querySelectorAll('#smrHeaderMapBody .smr-map-select');
+        const mappings = [];
+        for (const select of selects) {
+            if (!select.value) {
+                showNotification('Выберите столбец для каждого заголовка', 'error');
+                return;
+            }
+            mappings.push({
+                header_key: select.getAttribute('data-header-key'),
+                source_header: select.getAttribute('data-source-header'),
+                target: select.value
+            });
+        }
+        saveButton.disabled = true;
+        fetch('/api/wl_report_smr/header_map', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mappings: mappings })
+        })
+        .then(response => response.json())
+        .then(data => {
+            saveButton.disabled = false;
+            if (!data.success) {
+                showNotification(data.message || 'Не удалось сохранить сопоставление', 'error');
+                return;
+            }
+            const modalEl = document.getElementById('smrHeaderMapModal');
+            const modal = bootstrap.Modal.getInstance(modalEl);
+            if (modal) {
+                modal.hide();
+            }
+            const context = smrHeaderMapContext;
+            if (context) {
+                startMappedScript(context.scriptPath, context.scriptButton);
+            }
+        })
+        .catch(error => {
+            saveButton.disabled = false;
+            showNotification('Ошибка сохранения: ' + error, 'error');
+        });
+    });
+});
+
 function runScript(scriptButtonOrPath, scriptPathMaybe) {
     let scriptButton = null;
     let scriptPath;
@@ -795,6 +924,10 @@ function runScript(scriptButtonOrPath, scriptPathMaybe) {
     }
     if (!scriptPath) {
         showNotification('Не указан путь к скрипту', 'error');
+        return;
+    }
+    if (scriptPath.indexOf('load_wl_report_smr') !== -1) {
+        openSmrHeaderMap(scriptPath, scriptButton);
         return;
     }
     if (confirm('Запустить скрипт ' + scriptPath + '?')) {
@@ -1879,6 +2012,37 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 </script>
+
+<!-- Сопоставление заголовков отчёта мастеров -->
+<div class="modal fade" id="smrHeaderMapModal" tabindex="-1">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Сопоставление заголовков отчёта</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <p id="smrHeaderMapIntro" class="mb-2"></p>
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle">
+                        <thead>
+                            <tr>
+                                <th>Заголовок в файле</th>
+                                <th>Пример</th>
+                                <th>Столбец в базе</th>
+                            </tr>
+                        </thead>
+                        <tbody id="smrHeaderMapBody"></tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Отмена</button>
+                <button type="button" class="btn btn-success" id="smrHeaderMapSave">Сохранить и загрузить</button>
+            </div>
+        </div>
+    </div>
+</div>
 
 <!-- Модальное окно для извлечения чисел -->
 <div class="modal fade" id="extractNumbersModal" tabindex="-1">

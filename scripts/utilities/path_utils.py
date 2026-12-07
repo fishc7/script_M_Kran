@@ -63,6 +63,9 @@ def get_excel_paths():
         'nk': os.path.join(mk_kran_path, "НК", "Заявки_НК", "Заявки_excel"),
         'ogs': os.path.join(mk_kran_path, "ОГС"),
         'nk_journal': os.path.join(mk_kran_path, "НК", "Журнал"),
+        'nk_journal_norrexim': os.path.join(
+            mk_kran_path, "НОРРЕКСИМ", "ЛНК_Норрексим", "НГС", "Журнал_НК_Норрексим"
+        ),
         'nk_aks': os.path.join(mk_kran_path, "НК_АКС"),
         'nk_register': os.path.join(mk_kran_path, "НК", "Реестр_передачи_заключений"),
         'ogs_dl': os.path.join(mk_kran_path, "ОГС", "ДЛ"),

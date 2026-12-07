@@ -670,6 +670,11 @@
             <i class="fas fa-trash me-1"></i>
             Кнопка удаления — в последнем столбце справа
         </small>
+        {% elif table_name == 'ФИО_свар' %}
+        <br><small class="text-white-50" style="font-size: 0.75rem;">
+            <i class="fas fa-user-plus me-1"></i>
+            Добавьте ФИО вручную или загрузите столбец из Excel. Строку заголовков указываете сами. Уже существующие не дублируются.
+        </small>
         {% endif %}
     </p>
 </div>
@@ -751,6 +756,17 @@
                     <i class="fas fa-file-excel me-1"></i>
                     Экспорт
                 </button>
+
+                {% if table_name == 'ФИО_свар' %}
+                <button class="btn btn-primary btn-sm" type="button" onclick="openFioAddModal()" title="Добавить одно ФИО">
+                    <i class="fas fa-user-plus me-1"></i>
+                    Добавить
+                </button>
+                <button class="btn btn-primary btn-sm" type="button" onclick="openFioExcelModal()" title="Загрузить ФИО из Excel без дублей">
+                    <i class="fas fa-file-import me-1"></i>
+                    Из Excel
+                </button>
+                {% endif %}
 
                 {% if table_name == 'weld_repair_log' %}
                 <button class="btn btn-primary btn-sm" type="button" onclick="importFromExcel()" title="Импорт из Excel">
@@ -3138,7 +3154,7 @@ function showSlovKleimoFactEditModal(record, column, currentValue) {
 async function saveSlovKleimoFactChanges(recordId) {
     try {
         const fioValue = document.getElementById('edit-fio').value;
-        const primValue = document.getElementById('edit-prim').value;
+        const primInput = document.getElementById('edit-prim');
 
         const response = await fetch(`/api/slov_kleimo_fact/${recordId}`, {
             method: 'PUT',
@@ -3147,13 +3163,16 @@ async function saveSlovKleimoFactChanges(recordId) {
             },
             body: JSON.stringify({
                 ФИО: fioValue,
-                Примечание: primValue
+                Примечание: ''
             })
         });
 
         const result = await response.json();
 
         if (result.success) {
+            if (primInput) {
+                primInput.value = '';
+            }
             // Закрываем модальное окно
             const modal = bootstrap.Modal.getInstance(document.getElementById('slovKleimoFactEditModal'));
             modal.hide();
@@ -4814,6 +4833,9 @@ function editSlovKleimoFactRecord(recordId) {
 
 <!-- Модуль для управления ФИО -->
 <script src="{{ url_for('static', filename='js/fio_manager.js') }}"></script>
+{% if table_name == 'ФИО_свар' %}
+{% include 'fio_svar_import_panel.html' %}
+{% endif %}
 
 <script>
 // Переопределяем функции из base.js для table_view.html (после загрузки base.js)

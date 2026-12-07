@@ -3,8 +3,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Оптимизированная версия скрипта для загрузки данных из Excel в базу данных SQLite.
-Адаптирована для работы в веб-интерфейсе с улучшенной обработкой ошибок.
+Загрузка ежедневного отчёта мастеров СМР в таблицу wl_report_smr.
+Адаптирована для веб-интерфейса.
+
+В таблицу попадает самый свежий файл «Сварка ДД.ММ.ГГГГ», лист «ЖСР».
+Запись инкрементная: новые стыки добавляются, изменённые обновляются.
+Строки, которых уже нет в файле, остаются в таблице. Неизменённые строки не переписываются.
 """
 
 import os
@@ -14,7 +18,6 @@ from datetime import datetime
 import glob
 import re
 import sqlite3
-from sqlalchemy import create_engine
 import logging
 import traceback
 
@@ -44,6 +47,43 @@ def _load_q_filter_module():
 
 _q_filter_module = _load_q_filter_module()
 apply_pre_normalization_filters = _q_filter_module.apply_pre_normalization_filters
+
+
+def _load_merge_module():
+    import importlib.util
+
+    module_name = "wl_report_smr_merge"
+    module_path = os.path.join(current_dir, f"{module_name}.py")
+    spec = importlib.util.spec_from_file_location(module_name, module_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Не удалось загрузить модуль синхронизации: {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+save_wl_report_smr = _load_merge_module().save_wl_report_smr
+
+
+def _load_headers_module():
+    import importlib.util
+
+    module_name = "wl_report_smr_headers"
+    module_path = os.path.join(current_dir, f"{module_name}.py")
+    spec = importlib.util.spec_from_file_location(module_name, module_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Не удалось загрузить модуль заголовков: {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_headers_module = _load_headers_module()
+apply_header_map = _headers_module.apply_header_map
+choose_sheet = _headers_module.choose_sheet
+latest_excel_file = _headers_module.latest_excel_file
 
 def sync_words_kleimo_fact_table(logger):
     """
@@ -551,29 +591,46 @@ def clean_joint_data(joint_text):
 
 def extract_shortened_iso(drawing_value):
     """
-    Извлекает сокращенный ISO из значения столбца Чертеж
-    
-    Примеры:
+    Извлекает сокращенный ISO из значения столбца Чертеж.
+
+    Короткий номер журнала:
     60-12-03(16) -> 60-12-3
     70-13-44(2) -> 70-13-44
-    
+
+    Полный номер документа. Середина 1400 в ключ не входит,
+    номер после TK-ISO пишется без ведущих нулей:
+    GCC-NAG-DDD-12470-14-1400-TK-ISO-00187 -> 70-14-187
+
     Args:
         drawing_value: Значение из столбца Чертеж
-        
+
     Returns:
         Сокращенный ISO или None если не удалось извлечь
     """
     if pd.isna(drawing_value) or not drawing_value:
         return None
-    
-    drawing_str = str(drawing_value).strip()
-    
+
+    drawing_str = re.sub(r"\s+", "", str(drawing_value))
+    if not drawing_str:
+        return None
+
     # Специальная обработка для единичных случаев
     if drawing_str == "70-12-6811)":
         return "70-12-68"
     elif drawing_str == "70-12-10312)":
         return "70-12-103"
-    
+
+    # GCC-NAG-DDD-12470-14-1400-TK-ISO-00187 -> 70-14-187
+    # TKM-ISO, TK-DWG и похожие хвосты разбираются так же: берётся последний номер.
+    full_match = re.search(
+        r"(\d+)(\d{2})-(\d+)-\d+-(?:[A-Za-z]+\d*-)+0*(\d+)",
+        drawing_str,
+        re.IGNORECASE,
+    )
+    if full_match:
+        sheet = str(int(full_match.group(4)))
+        return f"{full_match.group(2)}-{full_match.group(3)}-{sheet}"
+
     # Паттерн для поиска ISO: XX-XX-XX(XX) или XX-XX-XX или XX-XX-XX(XX)
     # Где XX - цифры, а (XX) - опциональная часть в скобках (с открывающей скобкой или без)
     pattern = r'(\d+-\d+-\d+)(?:\(?(\d+)\)?)?'
@@ -833,8 +890,8 @@ def add_missing_columns(conn, excel_columns, logger):
     
     added_columns = []
     for col in excel_columns:
-        safe_col = f'"{col}"'
-        if safe_col not in existing_columns:
+        if col not in existing_columns:
+            safe_col = f'"{col}"'
             try:
                 cursor.execute(f'ALTER TABLE wl_report_smr ADD COLUMN {safe_col} TEXT')
                 added_columns.append(col)
@@ -872,17 +929,24 @@ def load_excel_to_db():
         if not os.path.exists(db_path):
             raise FileNotFoundError(f"База данных не найдена: {db_path}")
         
-        # Получаем самый свежий Excel файл
-        latest_file = get_latest_excel_file(excel_dir)
+        # Получаем самый свежий Excel файл и лист отчёта
+        latest_file = latest_excel_file(excel_dir)
+        sheet_name = choose_sheet(latest_file)
         logger.info(f"Обрабатывается файл: {latest_file}")
+        logger.info(f"Лист: {sheet_name}")
         
-        # Читаем Excel файл с ограничением на количество строк для тестирования
         logger.info("Читаем Excel файл...")
-        df = pd.read_excel(latest_file, sheet_name="ЖСР")
+        df = pd.read_excel(latest_file, sheet_name=sheet_name)
         logger.info(f"Прочитано строк из Excel: {len(df)}")
-        
-        logger.info("Очистка опечаток в столбцах O, P и Q (до нормализации столбцов)...")
-        df = apply_pre_normalization_filters(df, project_root=project_root, logger=logger)
+
+        if sheet_name.casefold() == "жср":
+            logger.info("Очистка опечаток в столбцах O, P и Q (до нормализации столбцов)...")
+            df = apply_pre_normalization_filters(df, project_root=project_root, logger=logger)
+        else:
+            logger.info("Лист не «ЖСР»: позиционная очистка столбцов O, P и Q пропущена")
+
+        logger.info("Сопоставление заголовков со столбцами базы...")
+        df = apply_header_map(df, db_path, logger)
         
         # Очищаем имена столбцов
         original_columns = df.columns.tolist()
@@ -923,43 +987,43 @@ def load_excel_to_db():
         df = format_date_columns(df, logger)
         logger.info("Форматирование столбцов с датами завершено")
         
+        df["date_load"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
         # Подключаемся к базе данных
         logger.info("Подключаемся к базе данных...")
         conn = sqlite3.connect(db_path)
         
         try:
-            # Проверяем существование таблицы
             cursor = conn.cursor()
             cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='wl_report_smr'")
             table_exists = cursor.fetchone() is not None
             
-            if not table_exists:
-                logger.info("Таблица 'wl_report_smr' не существует. Создаем новую таблицу...")
-                engine = create_engine(f'sqlite:///{db_path}')
-                df['date_load'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                df.to_sql('wl_report_smr', engine, if_exists='replace', index=False)
-                logger.info("Таблица создана и данные загружены")
-            else:
+            if table_exists:
                 logger.info("Таблица 'wl_report_smr' существует. Проверяем новые столбцы...")
-                
-                # Добавляем недостающие столбцы
-                added_columns = add_missing_columns(conn, df.columns, logger)
-                
-                # Добавляем колонку с датой загрузки
-                df['date_load'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                
-                # Загружаем данные, заменяя существующие
-                logger.info("Загружаем данные в базу...")
-                engine = create_engine(f'sqlite:///{db_path}')
-                df.to_sql('wl_report_smr', engine, if_exists='replace', index=False)
-                logger.info("Данные успешно обновлены в таблице 'wl_report_smr'")
+                add_missing_columns(conn, df.columns, logger)
+            else:
+                logger.info("Таблица 'wl_report_smr' не существует. Создаем новую таблицу...")
+
+            stats = save_wl_report_smr(conn, df, logger)
+            logger.info(
+                "Итог загрузки: добавлено %s, обновлено %s, без изменений %s, оставлено в истории %s",
+                stats["inserted"],
+                stats["updated"],
+                stats["unchanged"],
+                stats["kept"],
+            )
         
         finally:
             conn.close()
         
         logger.info(f"Обработано строк: {len(df)}")
         logger.info("=== ЗАГРУЗКА ДАННЫХ ЗАВЕРШЕНА УСПЕШНО ===")
-        print(f"Скрипт успешно завершён. Загружено строк: {len(df)}")
+        print(
+            "Скрипт успешно завершён. "
+            f"Добавлено: {stats['inserted']}, обновлено: {stats['updated']}, "
+            f"без изменений: {stats['unchanged']}, оставлено в истории: {stats['kept']}. "
+            f"Строк в файле: {len(df)}"
+        )
         
         # Запускаем очистку данных после загрузки
         logger.info("=== НАЧИНАЕМ ОЧИСТКУ ДАННЫХ ===")

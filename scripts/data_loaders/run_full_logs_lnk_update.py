@@ -2,12 +2,14 @@
 """
 Полное обновление таблицы logs_lnk: по очереди
   1) load_lnk_data — журнал НГС (источник NGS);
-  2) load_lnk_nk_aks — догрузка из LOG_М-КРАН_RT_ТТ (источник AKS);
-  3) нормализация Статус_ВИК / Статус_РК (после АКС, иначе «годен» не попадает в карточки).
+  2) load_lnk_norrexim — журнал НГС Норрексим (источник NGS_NORREXIM);
+  3) load_lnk_nk_aks — догрузка из LOG_М-КРАН_RT_ТТ (источник AKS);
+  4) нормализация Статус_ВИК / Статус_РК (после АКС, иначе «годен» не попадает в карточки).
 
 Запуск из веб-интерфейса (кнопка «Полное обновление журнала») или: python run_full_logs_lnk_update.py
-Если шаг 2 (АКС) не находит каталог/файл — в логе скрипта будет [ERR]; НГС при этом уже обновлён.
+Если шаг 3 (АКС) не находит каталог/файл — в логе скрипта будет [ERR]; НГС при этом уже обновлён.
 Переопределение папки АКС: переменная окружения NK_AKS_FOLDER (см. load_lnk_nk_aks.py).
+Переопределение папки Норрексим: NK_NORREXIM_JOURNAL_FOLDER.
 """
 
 import os
@@ -32,6 +34,23 @@ def safe_print(*args, **kwargs):
 
 # Переопределяем print в рамках этого модуля на безопасный
 print = safe_print
+
+def _load_norrexim_loader():
+    """Читает load_lnk_norrexim.py с диска.
+
+    importlib.reload здесь нельзя: в веб-процессе модуль может остаться в sys.modules
+    без __spec__, и reload падает с ModuleNotFoundError.
+    """
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'load_lnk_norrexim.py')
+    spec = importlib.util.spec_from_file_location('load_lnk_norrexim_file', path)
+    if spec is None or spec.loader is None:
+        raise ImportError(path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules['load_lnk_norrexim_file'] = module
+    spec.loader.exec_module(module)
+    return module
+
 
 try:
     from .load_lnk_data import load_data, _resolve_db_path
@@ -86,18 +105,25 @@ def run_full_logs_lnk_update():
     ok = False
     with LogsLnkEtlLock(db_path):
         print('=' * 60)
-        print('ШАГ 1/3: Журнал НГС (load_lnk_data.py)')
+        print('ШАГ 1/4: Журнал НГС (load_lnk_data.py)')
         print('=' * 60)
         load_data(use_etl_lock=False)
         print('=' * 60)
-        print('ШАГ 2/3: Догрузка АКС (load_lnk_nk_aks.py)')
+        print('ШАГ 2/4: Журнал НГС Норрексим (load_lnk_norrexim.py)')
+        print('=' * 60)
+        norrexim_ok = _load_norrexim_loader().load_norrexim_into_logs_lnk(db_path)
+        if not norrexim_ok:
+            print('[WARN] Журнал Норрексим не загружен. Журнал НГС не изменялся этой догрузкой.')
+        print('=' * 60)
+        print('ШАГ 3/4: Догрузка АКС (load_lnk_nk_aks.py)')
         print('=' * 60)
         ok = load_nk_aks_into_logs_lnk()
         if not ok:
             print('[WARN] Догрузка АКС не выполнена (нет файла или ошибка). Данные НГС уже обновлены.')
+        ok = bool(ok and norrexim_ok)
         # АКС пишет статусы как в Excel («годен»); без повторной нормализации карточки их не считают.
         print('=' * 60)
-        print('ШАГ 3/3: Нормализация статусов ВИК/РК')
+        print('ШАГ 4/4: Нормализация статусов ВИК/РК')
         print('=' * 60)
         success_vik = normalize_vik_status()
         success_rk = normalize_rk_status()

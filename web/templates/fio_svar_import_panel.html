@@ -1,0 +1,461 @@
+<div class="modal fade" id="fioAddModal" tabindex="-1" aria-labelledby="fioAddModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="fioAddModalLabel">
+                    <i class="fas fa-user-plus me-2"></i>Добавить ФИО
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+            </div>
+            <div class="modal-body">
+                <div id="fio-add-alert" class="alert d-none" role="alert"></div>
+                <label for="fio-add-input" class="form-label">ФИО</label>
+                <input type="text" class="form-control" id="fio-add-input" placeholder="Фамилия Имя Отчество" autocomplete="off">
+                <div class="form-text">Если такое ФИО уже есть, повторно оно не запишется.</div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Отмена</button>
+                <button type="button" class="btn btn-primary" id="fio-add-save" onclick="saveFioManual()">Добавить</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="fioExcelModal" tabindex="-1" aria-labelledby="fioExcelModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="fioExcelModalLabel">
+                    <i class="fas fa-file-import me-2"></i>Загрузка ФИО из Excel
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+            </div>
+            <div class="modal-body">
+                <div id="fio-excel-alert" class="alert d-none" role="alert"></div>
+                <label for="fio-excel-file" class="form-label">Файл</label>
+                <input type="file" class="form-control" id="fio-excel-file" accept=".xlsx,.xls,.csv">
+                <div class="form-text mb-3">Подойдёт любой Excel или CSV. В базу попадут только новые ФИО.</div>
+
+                <div id="fio-excel-setup" class="d-none">
+                    <div class="row g-2 align-items-end">
+                        <div class="col-md-4">
+                            <label for="fio-excel-sheet" class="form-label">Лист</label>
+                            <select class="form-select" id="fio-excel-sheet"></select>
+                        </div>
+                        <div class="col-md-4">
+                            <label for="fio-excel-header-row" class="form-label">Строка заголовков</label>
+                            <input type="number" class="form-control" id="fio-excel-header-row" min="1" max="200" placeholder="Номер строки" required>
+                        </div>
+                        <div class="col-md-4">
+                            <button type="button" class="btn btn-outline-primary w-100" id="fio-excel-read" onclick="showFioExcelColumns()">Показать столбцы</button>
+                        </div>
+                    </div>
+                    <div class="form-text mt-2">Укажите номер строки, в которой записаны названия столбцов. Строки выше неё не загружаются, данные читаются ниже.</div>
+                </div>
+
+                <div id="fio-excel-options" class="d-none mt-3">
+                    <div class="row g-2">
+                        <div class="col-md-6">
+                            <label for="fio-excel-column" class="form-label">Столбец в Excel</label>
+                            <select class="form-select" id="fio-excel-column"></select>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="fio-excel-target" class="form-label">Столбец в ФИО_свар</label>
+                            <select class="form-select" id="fio-excel-target"></select>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="fio-excel-result" class="d-none mt-3">
+                    <p id="fio-excel-summary" class="mb-2"></p>
+                    <div class="row">
+                        <div class="col-md-6">
+                            <div class="fw-semibold mb-1">Будут добавлены</div>
+                            <div id="fio-excel-new-list" style="max-height: 220px; overflow: auto;"></div>
+                            <div id="fio-excel-new-more" class="text-muted small"></div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="fw-semibold mb-1">Уже есть в базе</div>
+                            <div id="fio-excel-existing-list" style="max-height: 220px; overflow: auto;"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Закрыть</button>
+                <button type="button" class="btn btn-outline-primary" id="fio-excel-check" onclick="checkFioExcel()" disabled>Проверить</button>
+                <button type="button" class="btn btn-primary" id="fio-excel-add" onclick="importFioExcel()" disabled>Добавить новые</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+let fioExcelFile = null;
+let fioExcelInspectToken = 0;
+let fioExcelPreviewReady = false;
+
+function fioEscapeHtml(text) {
+    return String(text || '').replace(/[&<>"']/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+}
+
+function fioHeaderRowValue() {
+    return document.getElementById('fio-excel-header-row').value.trim();
+}
+
+function openFioAddModal() {
+    const input = document.getElementById('fio-add-input');
+    const alertBox = document.getElementById('fio-add-alert');
+    input.value = '';
+    alertBox.className = 'alert d-none';
+    alertBox.textContent = '';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('fioAddModal')).show();
+    setTimeout(function () { input.focus(); }, 200);
+}
+
+function showFioAddAlert(message, kind) {
+    const alertBox = document.getElementById('fio-add-alert');
+    alertBox.className = 'alert alert-' + kind;
+    alertBox.textContent = message;
+}
+
+async function saveFioManual() {
+    const input = document.getElementById('fio-add-input');
+    const button = document.getElementById('fio-add-save');
+    const fio = input.value.trim();
+    if (!fio) {
+        showFioAddAlert('Введите ФИО', 'warning');
+        return;
+    }
+    button.disabled = true;
+    try {
+        const response = await fetch('/api/fio_svar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ 'ФИО': fio })
+        });
+        const data = await response.json();
+        if (!data.success) {
+            showFioAddAlert(data.message || 'Не удалось добавить ФИО', 'danger');
+            return;
+        }
+        if (data.already_exists) {
+            showFioAddAlert('Такое ФИО уже есть в базе, повторно не добавлено', 'warning');
+            return;
+        }
+        const modal = bootstrap.Modal.getInstance(document.getElementById('fioAddModal'));
+        if (modal) {
+            modal.hide();
+        }
+        window.location.reload();
+    } catch (error) {
+        showFioAddAlert('Ошибка запроса: ' + error, 'danger');
+    } finally {
+        button.disabled = false;
+    }
+}
+
+function openFioExcelModal() {
+    fioExcelFile = null;
+    fioExcelPreviewReady = false;
+    document.getElementById('fio-excel-file').value = '';
+    document.getElementById('fio-excel-header-row').value = '';
+    document.getElementById('fio-excel-setup').classList.add('d-none');
+    document.getElementById('fio-excel-options').classList.add('d-none');
+    document.getElementById('fio-excel-result').classList.add('d-none');
+    document.getElementById('fio-excel-alert').className = 'alert d-none';
+    document.getElementById('fio-excel-check').disabled = true;
+    document.getElementById('fio-excel-add').disabled = true;
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('fioExcelModal')).show();
+}
+
+function showFioExcelAlert(message, kind) {
+    const alertBox = document.getElementById('fio-excel-alert');
+    alertBox.className = 'alert alert-' + kind;
+    alertBox.textContent = message;
+}
+
+function fioExcelFormData(dryRun) {
+    const formData = new FormData();
+    formData.append('file', fioExcelFile);
+    const sheet = document.getElementById('fio-excel-sheet');
+    formData.append('sheet', sheet ? (sheet.value || '') : '');
+    const headerRow = fioHeaderRowValue();
+    if (headerRow) {
+        formData.append('header_row', headerRow);
+    }
+    if (dryRun !== undefined) {
+        formData.append('excel_column', document.getElementById('fio-excel-column').value || '');
+        formData.append('target_column', document.getElementById('fio-excel-target').value || 'ФИО');
+        formData.append('dry_run', dryRun ? '1' : '0');
+    }
+    return formData;
+}
+
+function invalidateFioExcelPreview() {
+    fioExcelPreviewReady = false;
+    document.getElementById('fio-excel-add').disabled = true;
+}
+
+function hideFioExcelColumns() {
+    document.getElementById('fio-excel-options').classList.add('d-none');
+    document.getElementById('fio-excel-result').classList.add('d-none');
+    document.getElementById('fio-excel-check').disabled = true;
+    invalidateFioExcelPreview();
+}
+
+function fillFioExcelSheets(data) {
+    const sheetSelect = document.getElementById('fio-excel-sheet');
+    const previousSheet = sheetSelect.value;
+    sheetSelect.innerHTML = '';
+    (data.sheets || []).forEach(function (sheet) {
+        const option = document.createElement('option');
+        option.value = sheet;
+        option.textContent = sheet;
+        sheetSelect.appendChild(option);
+    });
+    const selected = data.sheet || previousSheet;
+    if (selected) {
+        sheetSelect.value = selected;
+    }
+}
+
+async function loadFioExcelSheets() {
+    if (!fioExcelFile) {
+        return;
+    }
+    const token = ++fioExcelInspectToken;
+    hideFioExcelColumns();
+    showFioExcelAlert('Читаю листы файла...', 'info');
+    try {
+        const response = await fetch('/api/fio_svar/excel/inspect', {
+            method: 'POST',
+            body: fioExcelFormData()
+        });
+        const data = await response.json();
+        if (token !== fioExcelInspectToken) {
+            return;
+        }
+        if (!data.success) {
+            showFioExcelAlert(data.message || 'Не удалось прочитать файл', 'danger');
+            return;
+        }
+        fillFioExcelSheets(data);
+        document.getElementById('fio-excel-setup').classList.remove('d-none');
+        document.getElementById('fio-excel-alert').className = 'alert d-none';
+        document.getElementById('fio-excel-header-row').focus();
+    } catch (error) {
+        if (token === fioExcelInspectToken) {
+            showFioExcelAlert('Ошибка чтения файла: ' + error, 'danger');
+        }
+    }
+}
+
+async function showFioExcelColumns() {
+    if (!fioExcelFile) {
+        showFioExcelAlert('Сначала выберите файл', 'warning');
+        return;
+    }
+    if (!fioHeaderRowValue()) {
+        showFioExcelAlert('Укажите номер строки заголовков', 'warning');
+        document.getElementById('fio-excel-header-row').focus();
+        return;
+    }
+    const token = ++fioExcelInspectToken;
+    const button = document.getElementById('fio-excel-read');
+    button.disabled = true;
+    hideFioExcelColumns();
+    showFioExcelAlert('Читаю столбцы из строки ' + fioHeaderRowValue() + '...', 'info');
+    try {
+        const response = await fetch('/api/fio_svar/excel/inspect', {
+            method: 'POST',
+            body: fioExcelFormData()
+        });
+        const data = await response.json();
+        if (token !== fioExcelInspectToken) {
+            return;
+        }
+        if (!data.success) {
+            showFioExcelAlert(data.message || 'Не удалось прочитать столбцы', 'danger');
+            return;
+        }
+        if (data.needs_header_row) {
+            showFioExcelAlert('Укажите номер строки заголовков', 'warning');
+            return;
+        }
+        fillFioExcelSheets(data);
+
+        const columnSelect = document.getElementById('fio-excel-column');
+        const previousColumn = columnSelect.value;
+        columnSelect.innerHTML = '<option value="">— выберите столбец —</option>';
+        (data.columns || []).forEach(function (column) {
+            const option = document.createElement('option');
+            option.value = column.name;
+            const sample = (column.samples || []).join('; ');
+            option.textContent = sample ? (column.name + ' — ' + sample) : column.name;
+            columnSelect.appendChild(option);
+        });
+        const names = (data.columns || []).map(function (column) { return column.name; });
+        if (previousColumn && names.indexOf(previousColumn) !== -1) {
+            columnSelect.value = previousColumn;
+        } else if (data.suggested_column) {
+            columnSelect.value = data.suggested_column;
+        }
+
+        const targetSelect = document.getElementById('fio-excel-target');
+        const previousTarget = targetSelect.value || 'ФИО';
+        targetSelect.innerHTML = '';
+        (data.target_columns || ['ФИО']).forEach(function (name) {
+            const option = document.createElement('option');
+            option.value = name;
+            option.textContent = name;
+            targetSelect.appendChild(option);
+        });
+        const targetNames = Array.from(targetSelect.options).map(function (option) { return option.value; });
+        if (targetNames.indexOf(previousTarget) !== -1) {
+            targetSelect.value = previousTarget;
+        }
+
+        document.getElementById('fio-excel-options').classList.remove('d-none');
+        document.getElementById('fio-excel-check').disabled = !columnSelect.value;
+        document.getElementById('fio-excel-alert').className = 'alert d-none';
+    } catch (error) {
+        if (token === fioExcelInspectToken) {
+            showFioExcelAlert('Ошибка чтения столбцов: ' + error, 'danger');
+        }
+    } finally {
+        if (token === fioExcelInspectToken) {
+            button.disabled = false;
+        }
+    }
+}
+
+function renderFioNameList(items, emptyText) {
+    if (!items || !items.length) {
+        return '<div class="text-muted">' + fioEscapeHtml(emptyText) + '</div>';
+    }
+    return '<ul class="mb-0 ps-3">' + items.map(function (item) {
+        return '<li>' + fioEscapeHtml(item) + '</li>';
+    }).join('') + '</ul>';
+}
+
+async function checkFioExcel() {
+    if (!fioHeaderRowValue()) {
+        showFioExcelAlert('Укажите номер строки заголовков', 'warning');
+        return;
+    }
+    if (!fioExcelFile || !document.getElementById('fio-excel-column').value) {
+        showFioExcelAlert('Выберите столбец с ФИО', 'warning');
+        return;
+    }
+    const button = document.getElementById('fio-excel-check');
+    button.disabled = true;
+    showFioExcelAlert('Сверяю с базой...', 'info');
+    try {
+        const response = await fetch('/api/fio_svar/excel/import', {
+            method: 'POST',
+            body: fioExcelFormData(true)
+        });
+        const data = await response.json();
+        if (!data.success) {
+            showFioExcelAlert(data.message || 'Не удалось проверить файл', 'danger');
+            return;
+        }
+        document.getElementById('fio-excel-summary').textContent =
+            'Заголовки из строки ' + fioHeaderRowValue() +
+            '. Уникальных ФИО: ' + data.unique +
+            '. Уже в базе: ' + data.already_in_db +
+            '. Будет добавлено: ' + data.to_add +
+            '. Повторов внутри файла: ' + data.duplicates_in_file + '.';
+        document.getElementById('fio-excel-new-list').innerHTML = renderFioNameList(data.preview_new, 'Новых ФИО нет');
+        document.getElementById('fio-excel-existing-list').innerHTML = renderFioNameList(data.preview_existing, 'Совпадений с базой нет');
+        const moreNew = data.to_add > (data.preview_new || []).length;
+        document.getElementById('fio-excel-new-more').textContent = moreNew
+            ? 'Показаны первые ' + data.preview_new.length + ' из ' + data.to_add
+            : '';
+        document.getElementById('fio-excel-result').classList.remove('d-none');
+        fioExcelPreviewReady = data.to_add > 0;
+        document.getElementById('fio-excel-add').disabled = !fioExcelPreviewReady;
+        document.getElementById('fio-excel-alert').className = 'alert d-none';
+    } catch (error) {
+        showFioExcelAlert('Ошибка проверки: ' + error, 'danger');
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function importFioExcel() {
+    if (!fioExcelPreviewReady) {
+        showFioExcelAlert('Сначала нажмите «Проверить»', 'warning');
+        return;
+    }
+    const button = document.getElementById('fio-excel-add');
+    button.disabled = true;
+    try {
+        const response = await fetch('/api/fio_svar/excel/import', {
+            method: 'POST',
+            body: fioExcelFormData(false)
+        });
+        const data = await response.json();
+        if (!data.success) {
+            showFioExcelAlert(data.message || 'Не удалось добавить ФИО', 'danger');
+            button.disabled = false;
+            return;
+        }
+        const modal = bootstrap.Modal.getInstance(document.getElementById('fioExcelModal'));
+        if (modal) {
+            modal.hide();
+        }
+        window.location.reload();
+    } catch (error) {
+        showFioExcelAlert('Ошибка загрузки: ' + error, 'danger');
+        button.disabled = false;
+    }
+}
+
+document.getElementById('fio-add-input').addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        saveFioManual();
+    }
+});
+
+document.getElementById('fio-excel-file').addEventListener('change', function () {
+    fioExcelFile = this.files && this.files[0] ? this.files[0] : null;
+    document.getElementById('fio-excel-header-row').value = '';
+    hideFioExcelColumns();
+    if (fioExcelFile) {
+        loadFioExcelSheets();
+    } else {
+        document.getElementById('fio-excel-setup').classList.add('d-none');
+    }
+});
+
+document.getElementById('fio-excel-sheet').addEventListener('change', function () {
+    hideFioExcelColumns();
+    if (fioHeaderRowValue()) {
+        showFioExcelColumns();
+    }
+});
+
+document.getElementById('fio-excel-header-row').addEventListener('input', function () {
+    hideFioExcelColumns();
+});
+
+document.getElementById('fio-excel-header-row').addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        showFioExcelColumns();
+    }
+});
+
+['fio-excel-column', 'fio-excel-target'].forEach(function (id) {
+    document.getElementById(id).addEventListener('change', function () {
+        document.getElementById('fio-excel-result').classList.add('d-none');
+        document.getElementById('fio-excel-check').disabled = !document.getElementById('fio-excel-column').value;
+        invalidateFioExcelPreview();
+    });
+});
+</script>

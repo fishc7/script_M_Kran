@@ -507,7 +507,7 @@ document.addEventListener('DOMContentLoaded', function() {
 window.saveSlovKleimoFactChanges = async function(recordId) {
     try {
         const fioValue = fioManager.getSelectedFIO();
-        const primValue = document.getElementById('edit-prim').value;
+        const primInput = document.getElementById('edit-prim');
         
         // Проверяем, что ФИО выбрано
         if (!fioValue) {
@@ -522,13 +522,16 @@ window.saveSlovKleimoFactChanges = async function(recordId) {
             },
             body: JSON.stringify({
                 ФИО: fioValue,
-                Примечание: primValue
+                Примечание: ''
             })
         });
         
         const data = await response.json();
         
         if (data.success) {
+            if (primInput) {
+                primInput.value = '';
+            }
             alert('Запись успешно обновлена!');
             
             // Закрываем модальное окно
