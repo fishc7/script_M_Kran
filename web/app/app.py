@@ -581,10 +581,9 @@ ETL_CATEGORIES = {
             },
             'load_pipeline_weld_joint_iso.py': {
                 'description': '🔗 Сварные соединения ISO - номерация стыков',
-                'source_files': ['номерация_стыков_по_iso_*.xlsx'],
-                'source_folder': 'D:/МК_Кран/МК_Кран_Кингесеп/ПТО/номерация стыков по iso',
+                'source_table': 'wl_report_smr',
                 'target_table': 'pipeline_weld_joint_iso',
-                'data_type': 'Номерация стыков трубопровода по ISO стандартам'
+                'data_type': 'Недостающие стыки из отчёта мастеров СМР. Уже лежащие строки не изменяются'
             },
         }
     },
@@ -655,10 +654,10 @@ ETL_CATEGORIES = {
         'type': 'load',
         'scripts': {
             'load_pipeline_weld_joint_iso.py': {
-                'description': '🔗 Загрузка связей стыков с ISO в БД',
-                'source_table': 'pipeline_weld_joint (временная)',
-                'target_table': 'pipeline_weld_joint_iso (финальная)',
-                'operations': 'Финальная загрузка с индексами и проверкой целостности'
+                'description': '🔗 Догрузка недостающих стыков из отчёта мастеров СМР',
+                'source_table': 'wl_report_smr',
+                'target_table': 'pipeline_weld_joint_iso',
+                'operations': 'Вставка стыков, которых нет по ISO, номеру шва и линии. Существующие строки не изменяются'
             },
         }
     },

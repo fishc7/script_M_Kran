@@ -95,7 +95,7 @@ class ETLScheduler:
             {
                 'name': 'load_pipeline_weld_joint_iso.py',
                 'priority': 8,
-                'description': '🔗 Сварные соединения ISO - номерация стыков',
+                'description': '🔗 Недостающие стыки ISO из wl_report_smr',
                 'script_path': os.path.join(self.scripts_dir, 'load_pipeline_weld_joint_iso.py')
             },
             {
