@@ -9,8 +9,8 @@
 5. Очистка префиксов S/F в logs_lnk, столбец Номер_стыка
 6. Очистка префиксов S/F в wl_china, столбец Номер_сварного_шва
 7. Синхронизация pipeline ↔ wl_china
-8. Очистка журнала ремонта сварных швов
-9. Синхронизация журнала ремонта швов
+8. Сверка журнала ремонта без удаления
+9. Дозапись в журнал ремонтов
 10. Обновление wl_china из основнаяНК
 11. Последнее состояние сварных швов
 12. Таблица «сварено сварщиком»
@@ -189,21 +189,19 @@ def run_startup_etl():
         ):
             return False
 
-        repair_clean = _import_file(
-            'startup_clean_weld_repair_log',
-            os.path.join(_PROJECT_ROOT, 'scripts', 'data_cleaners', 'clean_weld_repair_log.py'),
-        )
-        if not _step(
-            'ШАГ 8/12. Очистка журнала ремонта сварных швов',
-            lambda: repair_clean.clean_weld_repair_log(assume_yes=True),
-        ):
-            return False
-
         repair_sync = _import_file(
             'startup_sync_weld_repair_log',
             os.path.join(_PROJECT_ROOT, 'scripts', 'data_cleaners', 'sync_weld_repair_log.py'),
         )
-        if not _step('ШАГ 9/12. Синхронизация журнала ремонта швов', repair_sync.sync_weld_repair_log):
+        if not _step(
+            'ШАГ 8/12. Сверка журнала ремонта без удаления',
+            lambda: repair_sync.check_weld_repair_log(db_path),
+        ):
+            return False
+        if not _step(
+            'ШАГ 9/12. Дозапись в журнал ремонтов',
+            lambda: repair_sync.sync_weld_repair_log(db_path),
+        ):
             return False
 
         osnovnaya = _import_file(

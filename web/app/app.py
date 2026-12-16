@@ -617,16 +617,16 @@ ETL_CATEGORIES = {
                 'operations': 'Генерация реестра стыков из объемов трубопроводов'
             },
             'clean_weld_repair_log.py': {
-                'description': '🔧 Очистка журнала ремонта сварных швов',
+                'description': '🔎 Сверка журнала ремонта без удаления',
                 'source_table': 'weld_repair_log',
-                'target_table': 'weld_repair_log (очищенная)',
-                'operations': 'Очистка и нормализация данных о ремонте швов'
+                'target_table': 'weld_repair_log (без изменений)',
+                'operations': 'Проверяет связь с НК и показывает записи для сверки'
             },
             'sync_weld_repair_log.py': {
                 'description': '🔄 Синхронизация журнала ремонта швов',
                 'source_table': 'weld_repair_log',
                 'target_table': 'weld_repair_log (синхронизированная)',
-                'operations': 'Синхронизация данных о ремонте сварных швов'
+                'operations': 'Добавляет только однозначно недостающие записи; история сохраняется'
             },
             'update_wl_china_from_osnovnaya_nk.py': {
                 'description': '🔄 Обновление wl_china из основнаяНК',
@@ -2029,6 +2029,13 @@ TABLE_NAME_MAPPING = {
     'wl_report_smr': 'Отчет сварки СМР'
 }
 
+def _legacy_roster_columns(table_name, columns):
+    """Keep personal card fields out of the legacy roster views and exports."""
+    if table_name == 'ФИО_свар':
+        return [col for col in columns if col in ('ФИО', 'id_fio')]
+    return columns
+
+
 @app.route('/table/<table_name>')
 def view_table(table_name):
     """Просмотр содержимого таблицы с улучшенной фильтрацией"""
@@ -2068,7 +2075,7 @@ def view_table(table_name):
         
         # Получаем все названия столбцов
         cursor.execute(f"PRAGMA table_info(`{table_name}`)")
-        all_columns = [col['name'] for col in cursor.fetchall()]
+        all_columns = _legacy_roster_columns(table_name, [col['name'] for col in cursor.fetchall()])
         
         # Определяем какие столбцы показывать (как в logs_lnk_table)
         if selected_columns and selected_columns.strip():
@@ -2335,7 +2342,7 @@ def debug_table_view(table_name):
         # Получаем информацию о столбцах
         cursor.execute(f"PRAGMA table_info(`{table_name}`)")
         table_info = cursor.fetchall()
-        all_columns = [col['name'] for col in table_info]
+        all_columns = _legacy_roster_columns(table_name, [col['name'] for col in table_info])
         
         # Получаем первые 5 записей для отладки
         columns_str = ', '.join([f'`{col}`' for col in all_columns])
@@ -2388,7 +2395,7 @@ def search_table(table_name):
         
         # Получаем все названия столбцов
         cursor.execute(f"PRAGMA table_info(`{table_name}`)")
-        all_columns = [col['name'] for col in cursor.fetchall()]
+        all_columns = _legacy_roster_columns(table_name, [col['name'] for col in cursor.fetchall()])
         
         # Определяем какие столбцы показывать
         if selected_columns and selected_columns.strip():
@@ -2808,17 +2815,17 @@ def script_status(script_id):
             return jsonify({'success': False, 'message': 'Скрипт не найден'})
 
         live_log = status.get('live_log', []) or []
-        if log_offset < 0:
-            log_offset = 0
-        if log_offset > len(live_log):
-            log_offset = len(live_log)
-        new_log_lines = live_log[log_offset:]
+        first = status.get('log_start', 0)
+        end = first + len(live_log)
+        log_offset = max(0, min(log_offset, end))
+        new_log_lines = live_log[max(0, log_offset - first):]
         
         return jsonify({
             'success': True,
             'status': status,
             'log_lines': new_log_lines,
-            'next_log_offset': len(live_log)
+            'next_log_offset': end,
+            'log_gap': log_offset < first
         })
     except Exception as e:
         logger.error(f"Ошибка получения статуса скрипта: {e}")
@@ -2862,13 +2869,12 @@ def view_duplicates(table_name):
         cursor.execute(f"SELECT COUNT(*) as count FROM `{table_name}`")
         total_records = cursor.fetchone()['count']
         
-        # Получаем данные с пагинацией
-        cursor.execute(f"SELECT * FROM `{table_name}` LIMIT {per_page} OFFSET {offset}")
-        records = cursor.fetchall()
-        
-        # Получаем названия столбцов
+        # Получаем только доступные в старом справочнике поля.
         cursor.execute(f"PRAGMA table_info(`{table_name}`)")
-        columns = [col['name'] for col in cursor.fetchall()]
+        columns = _legacy_roster_columns(table_name, [col['name'] for col in cursor.fetchall()])
+        fields = ', '.join(f'`{col}`' for col in columns) if table_name == 'ФИО_свар' else '*'
+        cursor.execute(f"SELECT {fields} FROM `{table_name}` LIMIT {per_page} OFFSET {offset}")
+        records = cursor.fetchall()
         
         conn.close()
         
@@ -2960,7 +2966,7 @@ def export_table(table_name):
             # Получаем все столбцы для проверки
             cursor = conn.cursor()
             cursor.execute(f"PRAGMA table_info(`{table_name}`)")
-            all_columns = [col['name'] for col in cursor.fetchall()]
+            all_columns = _legacy_roster_columns(table_name, [col['name'] for col in cursor.fetchall()])
             
             # Фильтруем только существующие столбцы
             columns_to_export = [col for col in selected_columns_list if col in all_columns]
@@ -2997,6 +3003,8 @@ def export_table(table_name):
                     FROM слов_клейм_факт s
                     LEFT JOIN ФИО_свар f ON s.ФИО = f.id_fio
                 """
+            elif table_name == 'ФИО_свар':
+                query = 'SELECT "ФИО", id_fio FROM "ФИО_свар"'
             else:
                 # Экспортируем все столбцы
                 query = f"SELECT * FROM `{table_name}`"
@@ -3095,7 +3103,10 @@ def export_table_structure(table_name):
         columns = []
         types = []
         table_names = []
+        allowed = _legacy_roster_columns(table_name, [row['name'] for row in pragma_rows])
         for row in pragma_rows:
+            if row['name'] not in allowed:
+                continue
             # row по ключам: cid, name, type, notnull, dflt_value, pk
             columns.append(row['name'])
             types.append(row['type'])
@@ -3185,7 +3196,7 @@ def export_filtered_table(table_name):
         
         # Получаем все названия столбцов
         cursor.execute(f"PRAGMA table_info(`{table_name}`)")
-        all_columns = [col['name'] for col in cursor.fetchall()]
+        all_columns = _legacy_roster_columns(table_name, [col['name'] for col in cursor.fetchall()])
         
         # Определяем какие столбцы экспортировать
         if selected_columns and selected_columns.strip():
@@ -3505,7 +3516,9 @@ def table_info(table_name):
         
         # Получаем информацию о столбцах
         cursor.execute(f"PRAGMA table_info(`{table_name}`)")
-        columns = [{'name': col['name'], 'type': col['type']} for col in cursor.fetchall()]
+        rows = cursor.fetchall()
+        allowed = _legacy_roster_columns(table_name, [col['name'] for col in rows])
+        columns = [{'name': col['name'], 'type': col['type']} for col in rows if col['name'] in allowed]
         
         conn.close()
         
@@ -9991,7 +10004,10 @@ def api_add_fio_svar():
             return jsonify({'success': False, 'message': 'Ошибка подключения к базе данных'})
 
         try:
-            existing_id = _find_existing_fio_id(conn, fio_text)
+            try:
+                existing_id = _find_existing_fio_id(conn, fio_text)
+            except ValueError as conflict:
+                return jsonify({'success': False, 'message': str(conflict)}), 409
             if existing_id is not None:
                 return jsonify({
                     'success': True,
@@ -10037,14 +10053,7 @@ def _fio_header_row_from_request():
 def _fio_svar_writable_columns(conn):
     cursor = conn.cursor()
     cursor.execute('PRAGMA table_info("ФИО_свар")')
-    columns = []
-    for row in cursor.fetchall():
-        if row['pk']:
-            continue
-        name = row['name']
-        if name and '"' not in name:
-            columns.append(name)
-    return columns
+    return ["ФИО"] if any(row["name"] == "ФИО" and not row["pk"] for row in cursor) else []
 
 
 def _find_existing_fio_id(conn, fio_text):
@@ -10053,10 +10062,13 @@ def _find_existing_fio_id(conn, fio_text):
         return None
     cursor = conn.cursor()
     cursor.execute('SELECT id_fio, "ФИО" FROM "ФИО_свар"')
-    for row in cursor.fetchall():
+    matching_id = None
+    for row in cursor:
         if fio_svar_import.fio_key(row['ФИО']) == key:
-            return row['id_fio']
-    return None
+            if matching_id is not None:
+                raise ValueError('Найдено несколько карточек с таким ФИО. Уточните личность в реестре ОГС.')
+            matching_id = row['id_fio']
+    return matching_id
 
 
 def _read_fio_excel_from_request(require_header=True):
@@ -10188,7 +10200,7 @@ def api_fio_svar_excel_import():
             added = 0
             if not dry_run and new_values:
                 cursor.executemany(
-                    f'INSERT INTO "ФИО_свар" ("{target_column}") VALUES (?)',
+                    'INSERT INTO "ФИО_свар" ("ФИО") VALUES (?)',
                     [(value,) for value in new_values],
                 )
                 added = len(new_values)

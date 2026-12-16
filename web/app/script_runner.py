@@ -15,23 +15,32 @@ import time
 import warnings
 from io import StringIO
 from typing import Optional, Dict, Any
+from uuid import uuid4
 
 # Подавляем предупреждения openpyxl о стилях
 warnings.filterwarnings('ignore', category=UserWarning, module='openpyxl')
 
 
+# Direct imports temporarily change process-wide stdout, argv and cwd.
+_DIRECT_IMPORT_LOCK = threading.Lock()
+
+
 class _LiveCaptureStream:
     """Прокси-поток: пишет в буфер и в live-callback для веб-лога."""
 
-    def __init__(self, buffer: StringIO, on_write):
+    def __init__(self, buffer: StringIO, on_write, original):
         self._buffer = buffer
         self._on_write = on_write
+        self._original = original
+        self._owner = threading.get_ident()
         self.encoding = 'utf-8'
 
     def write(self, data):
         if data is None:
             return 0
         text = str(data)
+        if threading.get_ident() != self._owner:
+            return self._original.write(text) if self._original is not None else len(text)
         try:
             self._buffer.write(text)
         except Exception:
@@ -48,6 +57,10 @@ class _LiveCaptureStream:
         return len(text)
 
     def flush(self):
+        if threading.get_ident() != self._owner:
+            if self._original is not None:
+                self._original.flush()
+            return
         try:
             self._buffer.flush()
         except Exception:
@@ -84,7 +97,9 @@ class WebScriptRunner:
                     continue
                 live_log.append(f'{prefix}{line}')
             if len(live_log) > self.max_live_log_lines:
-                del live_log[:len(live_log) - self.max_live_log_lines]
+                dropped = len(live_log) - self.max_live_log_lines
+                del live_log[:dropped]
+                status['log_start'] = status.get('log_start', 0) + dropped
         
     def setup_environment(self, script_path: str) -> Dict[str, Any]:
         """Настраивает окружение для запуска скрипта"""
@@ -164,6 +179,10 @@ class WebScriptRunner:
     
     def run_script_direct_import(self, script_path: str, script_id: str, script_args: list = None) -> Dict[str, Any]:
         """Запускает скрипт через прямой импорт (как в десктопном приложении)"""
+        with _DIRECT_IMPORT_LOCK:
+            return self._run_script_direct_import(script_path, script_id, script_args)
+
+    def _run_script_direct_import(self, script_path, script_id, script_args):
         # Логируем информацию о контексте выполнения
         self.logger.info(f"[{script_id}] Контекст выполнения:")
         self.logger.info(f"[{script_id}] Python executable: {sys.executable}")
@@ -193,16 +212,22 @@ class WebScriptRunner:
         captured_errors = StringIO()
         live_output_stream = _LiveCaptureStream(
             captured_output,
-            lambda chunk: self._append_live_output(script_id, chunk, is_error=False)
+            lambda chunk: self._append_live_output(script_id, chunk, is_error=False),
+            env_state['original_stdout']
         )
         live_error_stream = _LiveCaptureStream(
             captured_errors,
-            lambda chunk: self._append_live_output(script_id, chunk, is_error=True)
+            lambda chunk: self._append_live_output(script_id, chunk, is_error=True),
+            env_state['original_stderr']
         )
         
         # Инициализируем переменную для аргументов командной строки
         original_argv = sys.argv.copy()
-        
+        root_logger = logging.getLogger()
+        run_thread = threading.get_ident()
+        web_handler = None
+        outcome = None
+
         try:
             # Перенаправляем вывод
             sys.stdout = live_output_stream
@@ -215,6 +240,8 @@ class WebScriptRunner:
                     self.output_stream = output_stream
                 
                 def emit(self, record):
+                    if record.thread != run_thread or record.name == __name__:
+                        return
                     try:
                         msg = self.format(record)
                         self.output_stream.write(msg + '\n')
@@ -222,12 +249,11 @@ class WebScriptRunner:
                         pass
             
             # Добавляем обработчик логов
-            web_handler = WebLogHandler(captured_output)
+            web_handler = WebLogHandler(live_output_stream)
             web_handler.setLevel(logging.DEBUG)
             formatter = logging.Formatter('%(message)s')
             web_handler.setFormatter(formatter)
             
-            root_logger = logging.getLogger()
             root_logger.addHandler(web_handler)
             
             # Обновляем прогресс - импорт модуля
@@ -280,7 +306,7 @@ class WebScriptRunner:
                         self.running_scripts[script_id]['progress'] = 85
                         self.running_scripts[script_id]['message'] = 'Выполнение функции run_script...'
                 
-                module.run_script()
+                outcome = module.run_script()
             else:
                 # Для внешних скриптов часто есть только main() под __name__ == '__main__'.
                 # В режиме import это условие не срабатывает, поэтому вызываем main() явно.
@@ -342,7 +368,12 @@ class WebScriptRunner:
                 real_error_keywords = ['error', 'ошибка', 'failed', 'не удалось', 'не существует', 'traceback', 'exception']
                 real_errors = any(keyword in output_text.lower() for keyword in real_error_keywords)
             
-            if real_errors:
+            if isinstance(outcome, dict) and isinstance(outcome.get('summary'), str) and type(outcome.get('success')) is bool:
+                result['success'] = outcome['success']
+                result['has_notes'] = bool(outcome.get('has_notes'))
+                result['summary'] = outcome['summary']
+                result['message'] = outcome['summary']
+            elif outcome is False or (outcome is not True and real_errors):
                 result['success'] = False
                 result['message'] = f"Скрипт {os.path.basename(script_path)} завершился с ошибками"
                 self.logger.warning(f"[{script_id}] Обнаружены ошибки в выводе скрипта")
@@ -355,10 +386,6 @@ class WebScriptRunner:
             # Скрипт запущен в потоке сайта и вызывает sys.exit().
             # SystemExit не является Exception, поэтому без этого статус навсегда остаётся running.
             sys.argv = original_argv
-            try:
-                logging.getLogger().removeHandler(web_handler)
-            except Exception:
-                pass
             try:
                 result['output'] = captured_output.getvalue()
             except Exception:
@@ -392,8 +419,11 @@ class WebScriptRunner:
             error_traceback = traceback.format_exc()
             self.logger.error(f"[{script_id}] Полный стек ошибки:\n{error_traceback}")
             result['errors'] += f"\nПолный стек ошибки:\n{error_traceback}"
+            self._append_live_output(script_id, error_traceback, is_error=True)
             
         finally:
+            if web_handler is not None:
+                root_logger.removeHandler(web_handler)
             # Восстанавливаем оригинальные аргументы командной строки
             sys.argv = original_argv
             
@@ -415,7 +445,7 @@ class WebScriptRunner:
     
     def run_script_async(self, script_path: str, script_args: list = None) -> str:
         """Запускает скрипт асинхронно и возвращает ID задачи"""
-        script_id = f"script_{int(time.time() * 1000)}"
+        script_id = f"script_{int(time.time() * 1000)}_{uuid4().hex[:8]}"
         
         # Инициализируем статус
         with self._scripts_lock:
@@ -453,6 +483,7 @@ class WebScriptRunner:
                 with self._scripts_lock:
                     current = self.running_scripts.get(script_id, {})
                     result['live_log'] = current.get('live_log', [])
+                    result['log_start'] = current.get('log_start', 0)
                     result['start_time'] = current.get('start_time', time.time())
                     self.running_scripts[script_id] = result
                 
@@ -479,6 +510,7 @@ class WebScriptRunner:
                         'progress': 100,
                         'status': 'completed' if success else 'failed',
                         'live_log': current.get('live_log', []),
+                        'log_start': current.get('log_start', 0),
                         'start_time': current.get('start_time', time.time())
                     }
                     
@@ -494,6 +526,7 @@ class WebScriptRunner:
                         'progress': 0,
                         'status': 'failed',
                         'live_log': current.get('live_log', []),
+                        'log_start': current.get('log_start', 0),
                         'start_time': current.get('start_time', time.time())
                     }
         
@@ -507,9 +540,10 @@ class WebScriptRunner:
     def get_script_status(self, script_id: str) -> Optional[Dict[str, Any]]:
         """Получает статус выполнения скрипта"""
         with self._scripts_lock:
-            status = self.running_scripts.get(script_id)
-        if status is None:
-            return None
+            current = self.running_scripts.get(script_id)
+            if current is None:
+                return None
+            status = {**current, 'live_log': current.get('live_log', [])[:]}
         
         # Добавляем временную метку, если её нет
         if 'timestamp' not in status:
