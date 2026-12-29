@@ -1015,11 +1015,7 @@
                 <td data-column="actions" class="text-center" style="padding: 0.25rem;">
                     {% set row_id = record.get('id', record.get('app_row_id', '')) %}
                     {% if row_id %}
-                    <button class="btn btn-row-delete"
-                            onclick="deleteSlovKleimoFactRecord({{ row_id }})"
-                            title="Удалить запись">
-                        <i class="fas fa-trash"></i>
-                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-primary" data-welder-pair-edit="{{ row_id }}" onclick="editSlovKleimoFactRecord({{ row_id }})">Участники</button>
                     {% endif %}
                 </td>
                 {% endif %}
@@ -3139,15 +3135,7 @@ function openSlovKleimoFactEditModal(recordId, column, currentValue) {
 
 // Функция для показа модального окна редактирования слов_клейм_факт
 function showSlovKleimoFactEditModal(record, column, currentValue) {
-    console.log('🔧 Вызов showSlovKleimoFactEditModal, делегируем fioManager');
-
-    // Делегируем вызов нашему улучшенному менеджеру ФИО
-    if (window.fioManager) {
-        window.fioManager.showEnhancedSlovKleimoFactEditModal(record);
-    } else {
-        console.error('❌ fioManager не найден!');
-        alert('Ошибка: Менеджер ФИО не загружен. Перезагрузите страницу.');
-    }
+    window.showPilotWeldPair(record);
 }
 
 // Функция для сохранения изменений в слов_клейм_факт
@@ -3419,6 +3407,7 @@ function clearSearch() {
 </script>
 
 {% block extra_js %}
+<script defer src="{{ url_for('static',filename='js/pilot_welder_pair.js') }}"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     // Анимация появления таблицы

@@ -31,6 +31,12 @@ def copy_table_to_correct_database():
         source_conn = sqlite3.connect(source_db)
         source_cursor = source_conn.cursor()
 
+        # This legacy utility replaces the whole dictionary. It cannot migrate participant links.
+        from contextlib import closing
+        with closing(sqlite3.connect(target_db.resolve().as_uri()+'?mode=ro',uri=True)) as check_conn:
+            if check_conn.execute("SELECT 1 FROM sqlite_master WHERE name='weld_dictionary_participants' AND type='table'").fetchone():
+                print("Отказ: словарь содержит отдельные связи участников. Старый скрипт замены не поддерживает эту схему.")
+                return False
         target_conn = sqlite3.connect(target_db)
         target_cursor = target_conn.cursor()
 

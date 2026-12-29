@@ -37,6 +37,30 @@ def _looks_like_name(text):
     return bool(re.search(r'[A-Za-zА-Яа-яЁё]', text or ''))
 
 
+SINGLE_FIO_MESSAGE = 'В одной карточке укажите ФИО только одного сварщика.'
+_FIO_WORD = r"[^\W\d_]+(?:[-‐‑’'][^\W\d_]+)*"
+_PATRONYMIC = r"[а-яё]+(?:вич|вна|ична)"
+_FULL_PAIR = re.compile(
+    rf"{_FIO_WORD} {_FIO_WORD} {_PATRONYMIC} (?:и )?"
+    rf"{_FIO_WORD} {_FIO_WORD} {_PATRONYMIC}", re.IGNORECASE
+)
+_INITIALLED = rf"{_FIO_WORD} [^\W\d_]\.\s*[^\W\d_]\."
+_INITIALLED_PAIR = re.compile(rf"{_INITIALLED} (?:и )?{_INITIALLED}")
+
+
+def is_combined_fio(raw, display):
+    """Only flag clear pairs; don't enforce a three-word name format."""
+    if not display:
+        return False
+    if re.search(r"[/\\／;|+]", display):
+        return True
+    # A comma or a line break within a single name is not enough to reject it.
+    parts = re.split(r"[,，&\r\n]+|\s+и\s+", str(raw), flags=re.IGNORECASE)
+    if sum(len(re.findall(_FIO_WORD, part)) >= 2 for part in parts) >= 2:
+        return True
+    return bool(_FULL_PAIR.fullmatch(display) or _INITIALLED_PAIR.fullmatch(display))
+
+
 def _unique_column_names(df, header_row):
     seen = {}
     names = []
@@ -164,7 +188,7 @@ def suggest_fio_column(columns):
     return best_name
 
 
-def collect_unique(df, excel_column):
+def collect_unique(df, excel_column, header_row=1):
     """Уникальные непустые ФИО из столбца в порядке файла."""
     if excel_column not in df.columns:
         raise ValueError('Выбранный столбец не найден на этом листе')
@@ -172,8 +196,12 @@ def collect_unique(df, excel_column):
     seen = set()
     empty = 0
     duplicates_in_file = 0
-    for raw in df[excel_column].tolist():
+    combined_rows = []
+    for row_number, raw in enumerate(df[excel_column].tolist(), start=header_row + 1):
         display = fio_display(raw)
+        if is_combined_fio(raw, display):
+            combined_rows.append(row_number)
+            continue
         key = fio_key(display)
         if not key or not _looks_like_name(display):
             empty += 1
@@ -183,6 +211,13 @@ def collect_unique(df, excel_column):
             continue
         seen.add(key)
         values.append(display)
+    if combined_rows:
+        rows = ', '.join(map(str, combined_rows[:20]))
+        more = f' (и ещё {len(combined_rows) - 20})' if len(combined_rows) > 20 else ''
+        raise ValueError(
+            f'В файле несколько ФИО в одной ячейке. Строки: {rows}{more}. '
+            'Оставьте в каждой строке ФИО только одного сварщика. Файл не загружен.'
+        )
     return values, {
         'rows': int(len(df.index)),
         'empty': empty,

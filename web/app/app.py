@@ -682,6 +682,22 @@ ETL_CATEGORIES = {
     }
 }
 
+def _install_welder_display(conn):
+    has_links = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='weld_dictionary_participants'").fetchone()
+    conn.create_function('pilot_fold', 1, lambda v: str(v or '').casefold(), deterministic=True)
+    conn.create_function('pilot_fio_equals', 2, lambda names, value: str(value or '').strip().casefold() in {n.strip().casefold() for n in str(names or '').split(' / ')}, deterministic=True)
+    pairs = '''
+        SELECT dictionary_id, GROUP_CONCAT(name, ' / ') AS names
+        FROM (SELECT l.dictionary_id, f.ФИО AS name
+              FROM weld_dictionary_participants l JOIN ФИО_свар f ON f.id_fio=l.welder_id
+              ORDER BY l.dictionary_id, l.welder_id)
+        GROUP BY dictionary_id
+    ''' if has_links else 'SELECT NULL AS dictionary_id, NULL AS names WHERE 0'
+    conn.execute(f'''CREATE TEMP VIEW pilot_dictionary_display AS
+        SELECT s.id, s.Фактическое_Клеймо, COALESCE(p.names, f.ФИО, s.ФИО) AS ФИО, s.Примечание
+        FROM слов_клейм_факт s LEFT JOIN ФИО_свар f ON s.ФИО=f.id_fio
+        LEFT JOIN ({pairs}) p ON p.dictionary_id=s.id''')
+
 def get_db_connection():
     """Создает соединение с базой данных"""
     logger.info(f"[DB] Попытка подключения к БД: {app.config['DB_PATH']}")
@@ -702,6 +718,7 @@ def get_db_connection():
         
         # Устанавливаем кодировку UTF-8
         conn.execute("PRAGMA encoding='UTF-8'")
+        _install_welder_display(conn)
         
         logger.info("[DB] Подключение к БД успешно")
         return conn
@@ -2130,7 +2147,9 @@ def view_table(table_name):
             search_conditions = []
             for col in columns_to_show:
                 # Используем двойной поиск: оригинальный термин + нижний регистр
-                search_conditions.append(f'(CAST(`{col}` AS TEXT) LIKE ? OR LOWER(CAST(`{col}` AS TEXT)) LIKE ?)')
+                search_expr = 'f.ФИО' if table_name == 'слов_клейм_факт' and col == 'ФИО' else f'`{col}`'
+                fold = 'pilot_fold' if search_expr == 'f.ФИО' else 'LOWER'
+                search_conditions.append(f'(CAST({search_expr} AS TEXT) LIKE ? OR {fold}(CAST({search_expr} AS TEXT)) LIKE ?)')
                 search_params.append(f'%{search_term}%')
                 search_params.append(f'%{search_term.lower()}%')
             where_conditions.append(f"({' OR '.join(search_conditions)})")
@@ -2144,12 +2163,12 @@ def view_table(table_name):
                 if table_name == 'слов_клейм_факт' and column_name == 'ФИО':
                     if filter_type == 'contains':
                         # Ищем в полном ФИО из таблицы ФИО_свар
-                        where_conditions.append(f'(CAST(f.ФИО AS TEXT) LIKE ? OR LOWER(CAST(f.ФИО AS TEXT)) LIKE ?)')
+                        where_conditions.append(f'(CAST(f.ФИО AS TEXT) LIKE ? OR pilot_fold(CAST(f.ФИО AS TEXT)) LIKE ?)')
                         search_params.append(f'%{filter_value}%')
                         search_params.append(f'%{filter_value.lower()}%')
                     elif filter_type == 'not_contains':
                         # Исключение записей, содержащих значение в полном ФИО
-                        where_conditions.append(f'(CAST(f.ФИО AS TEXT) NOT LIKE ? AND LOWER(CAST(f.ФИО AS TEXT)) NOT LIKE ?)')
+                        where_conditions.append(f'(CAST(f.ФИО AS TEXT) NOT LIKE ? AND pilot_fold(CAST(f.ФИО AS TEXT)) NOT LIKE ?)')
                         search_params.append(f'%{filter_value}%')
                         search_params.append(f'%{filter_value.lower()}%')
                     elif filter_type == 'empty':
@@ -2202,7 +2221,7 @@ def view_table(table_name):
                     if col != 'ФИО':  # ФИО уже обрабатывается как f.ФИО в фильтрах
                         modified_search_condition = modified_search_condition.replace(f'`{col}`', f's.`{col}`')
             
-            count_query = f"SELECT COUNT(*) as count FROM `{table_name}` s LEFT JOIN `ФИО_свар` f ON s.ФИО = f.id_fio {modified_search_condition}"
+            count_query = f"SELECT COUNT(*) as count FROM `{table_name}` s LEFT JOIN temp.pilot_dictionary_display f ON s.id = f.id {modified_search_condition}"
         else:
             count_query = f"SELECT COUNT(*) as count FROM `{table_name}` {search_condition}"
         
@@ -2233,7 +2252,7 @@ def view_table(table_name):
             data_query = f"""
                 SELECT {columns_str}
                 FROM `{table_name}` s
-                LEFT JOIN `ФИО_свар` f ON s.ФИО = f.id_fio
+                LEFT JOIN temp.pilot_dictionary_display f ON s.id = f.id
                 {modified_search_condition}
                 LIMIT {per_page} OFFSET {offset}
             """
@@ -2415,20 +2434,22 @@ def search_table(table_name):
         params = []
         if search_query:
             search_conditions = []
+            fold = 'pilot_fold' if table_name == 'слов_клейм_факт' else 'LOWER'
             for col in columns_to_show:
                 # Используем двойной поиск: оригинальный термин + нижний регистр
-                search_conditions.append(f'(CAST(`{col}` AS TEXT) LIKE ? OR LOWER(CAST(`{col}` AS TEXT)) LIKE ?)')
+                search_conditions.append(f'(CAST(`{col}` AS TEXT) LIKE ? OR {fold}(CAST(`{col}` AS TEXT)) LIKE ?)')
                 params.append(f'%{search_query}%')
                 params.append(f'%{search_query.lower()}%')
             where_clause = f"WHERE {' OR '.join(search_conditions)}"
         
         # Получаем общее количество записей с учетом фильтра
-        count_query = f"SELECT COUNT(*) as count FROM `{table_name}` {where_clause}"
+        source = 'temp.pilot_dictionary_display' if table_name == 'слов_клейм_факт' else f'`{table_name}`'
+        count_query = f"SELECT COUNT(*) as count FROM {source} {where_clause}"
         cursor.execute(count_query, params)
         total_records = cursor.fetchone()['count']
         
         # Получаем данные с пагинацией и фильтрацией
-        data_query = f"SELECT {columns_sql} FROM `{table_name}` {where_clause} LIMIT {per_page} OFFSET {offset}"
+        data_query = f"SELECT {columns_sql} FROM {source} {where_clause} LIMIT {per_page} OFFSET {offset}"
         cursor.execute(data_query, params)
         records = cursor.fetchall()
         
@@ -2987,7 +3008,7 @@ def export_table(table_name):
                 query = f"""
                     SELECT {columns_sql}
                     FROM `{table_name}` s
-                    LEFT JOIN `ФИО_свар` f ON s.ФИО = f.id_fio
+                    LEFT JOIN temp.pilot_dictionary_display f ON s.id = f.id
                 """
             else:
                 # Формируем SQL запрос с выбранными столбцами
@@ -3001,7 +3022,7 @@ def export_table(table_name):
                 query = """
                     SELECT s.id, s.Фактическое_Клеймо, COALESCE(f.ФИО, s.ФИО) as ФИО, s.Примечание
                     FROM слов_клейм_факт s
-                    LEFT JOIN ФИО_свар f ON s.ФИО = f.id_fio
+                    LEFT JOIN temp.pilot_dictionary_display f ON s.id = f.id
                 """
             elif table_name == 'ФИО_свар':
                 query = 'SELECT "ФИО", id_fio FROM "ФИО_свар"'
@@ -3232,7 +3253,9 @@ def export_filtered_table(table_name):
             search_conditions = []
             for col in columns_to_export:
                 # Используем двойной поиск: оригинальный термин + нижний регистр
-                search_conditions.append(f'(CAST(`{col}` AS TEXT) LIKE ? OR LOWER(CAST(`{col}` AS TEXT)) LIKE ?)')
+                search_expr = 'f.ФИО' if table_name == 'слов_клейм_факт' and col == 'ФИО' else f'`{col}`'
+                fold = 'pilot_fold' if search_expr == 'f.ФИО' else 'LOWER'
+                search_conditions.append(f'(CAST({search_expr} AS TEXT) LIKE ? OR {fold}(CAST({search_expr} AS TEXT)) LIKE ?)')
                 params.append(f'%{search_query}%')
                 params.append(f'%{search_query.lower()}%')
             where_conditions.append(f"({' OR '.join(search_conditions)})")
@@ -3266,12 +3289,12 @@ def export_filtered_table(table_name):
                     if table_name == 'слов_клейм_факт' and column_name == 'ФИО':
                         if filter_type == 'contains':
                             # Ищем в полном ФИО из таблицы ФИО_свар
-                            where_conditions.append(f'(CAST(f.ФИО AS TEXT) LIKE ? OR LOWER(CAST(f.ФИО AS TEXT)) LIKE ?)')
+                            where_conditions.append(f'(CAST(f.ФИО AS TEXT) LIKE ? OR pilot_fold(CAST(f.ФИО AS TEXT)) LIKE ?)')
                             params.append(f'%{filter_value}%')
                             params.append(f'%{filter_value.lower()}%')
                         elif filter_type == 'not_contains':
                             # Исключение записей, содержащих значение в полном ФИО
-                            where_conditions.append(f'(CAST(f.ФИО AS TEXT) NOT LIKE ? AND LOWER(CAST(f.ФИО AS TEXT)) NOT LIKE ?)')
+                            where_conditions.append(f'(CAST(f.ФИО AS TEXT) NOT LIKE ? AND pilot_fold(CAST(f.ФИО AS TEXT)) NOT LIKE ?)')
                             params.append(f'%{filter_value}%')
                             params.append(f'%{filter_value.lower()}%')
                         elif filter_type == 'empty':
@@ -3282,11 +3305,11 @@ def export_filtered_table(table_name):
                             where_conditions.append(f'(f.ФИО IS NOT NULL AND CAST(f.ФИО AS TEXT) != \'\' AND TRIM(CAST(f.ФИО AS TEXT)) != \'\' AND CAST(f.ФИО AS TEXT) != \'-\' AND CAST(f.ФИО AS TEXT) != \'None\')')
                         elif filter_type == 'equals':
                             # Точное совпадение с полным ФИО
-                            where_conditions.append(f'CAST(f.ФИО AS TEXT) = ?')
+                            where_conditions.append('pilot_fio_equals(f.ФИО, ?) = 1')
                             params.append(filter_value)
                         elif filter_type == 'not_equals':
                             # Не равно полному ФИО
-                            where_conditions.append(f'CAST(f.ФИО AS TEXT) != ?')
+                            where_conditions.append('pilot_fio_equals(f.ФИО, ?) = 0')
                             params.append(filter_value)
                     else:
                         # Обычная обработка для других столбцов
@@ -3338,10 +3361,11 @@ def export_filtered_table(table_name):
         # Получаем отфильтрованные данные
         if table_name == 'слов_клейм_факт':
             # Для таблицы слов_клейм_факт используем JOIN
+            where_clause = re.sub(r"`([^`]+)`", r"s.`\1`", where_clause)
             data_query = f"""
                 SELECT {columns_sql}
                 FROM `{table_name}` s
-                LEFT JOIN `ФИО_свар` f ON s.ФИО = f.id_fio
+                LEFT JOIN temp.pilot_dictionary_display f ON s.id = f.id
                 {where_clause}
             """
         else:
@@ -9856,7 +9880,7 @@ def api_get_slov_kleimo_fact_record(record_id):
         cursor.execute('''
             SELECT s.*, f.ФИО as ФИО_полное
             FROM слов_клейм_факт s
-            LEFT JOIN ФИО_свар f ON s.ФИО = f.id_fio
+            LEFT JOIN temp.pilot_dictionary_display f ON s.id = f.id
             WHERE s.id = ?
         ''', (record_id,))
         record = cursor.fetchone()
@@ -9886,6 +9910,10 @@ def api_get_slov_kleimo_fact_record(record_id):
             record_dict['ФИО'] = record_dict['ФИО_полное']
             record_dict['ФИО_id'] = original_fio_id  # Сохраняем исходный id_fio
         
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='weld_dictionary_participants'").fetchone():
+            participant_ids = [x[0] for x in conn.execute('SELECT welder_id FROM weld_dictionary_participants WHERE dictionary_id=? ORDER BY welder_id',(record_id,))]
+            if participant_ids:
+                record_dict['Участники_ID'] = participant_ids
         conn.close()
         
         return jsonify({'success': True, 'record': record_dict})
@@ -9896,45 +9924,53 @@ def api_get_slov_kleimo_fact_record(record_id):
 
 @app.route('/api/slov_kleimo_fact/<int:record_id>', methods=['PUT'])
 def api_update_slov_kleimo_fact_record(record_id):
-    """API для обновления записи в таблице слов_клейм_факт"""
+    # Same-origin JSON only; the browser supplies the header on the existing editor route.
+    if request.headers.get('X-MK-Test-Edit') != '1' or not request.is_json:
+        return jsonify(success=False, message='Обнови страницу словаря перед сохранением.'), 403
+    origin = request.headers.get('Origin')
+    if origin and origin.rstrip('/') != request.host_url.rstrip('/'):
+        return jsonify(success=False, message='Недопустимый источник запроса.'), 403
+    data = request.get_json(silent=True)
+    ids = data.get('welder_ids') if isinstance(data, dict) else None
+    if not isinstance(ids, list) or len(ids) not in (1, 2) or not all(type(i) is int and 0 < i < 2**63 for i in ids) or len(set(ids)) != len(ids):
+        return jsonify(success=False, message='Выбери одного или двух разных сварщиков.'), 400
+    conn = get_db_connection()
+    if conn is None:
+        return jsonify(success=False, message='Тестовая база недоступна.'), 503
     try:
-        data = request.get_json()
-        if not data:
-            return jsonify({'success': False, 'message': 'Нет данных для обновления записи'})
-        
-        conn = get_db_connection()
-        if not conn:
-            return jsonify({'success': False, 'message': 'Ошибка подключения к базе данных'})
-        
-        cursor = conn.cursor()
-        
-        # Проверяем существование записи
-        cursor.execute('SELECT COUNT(*) FROM слов_клейм_факт WHERE id = ?', (record_id,))
-        if cursor.fetchone()[0] == 0:
-            conn.close()
-            return jsonify({'success': False, 'message': 'Запись не найдена'})
-        
-        # Обновляем запись (поля ФИО и Примечание)
-        cursor.execute('''
-            UPDATE слов_клейм_факт SET 
-            ФИО = ?,
-            Примечание = ?
-            WHERE id = ?
-        ''', (
-            data.get('ФИО', ''),
-            data.get('Примечание', ''),
-            record_id
-        ))
-        
-        conn.commit()
+        with conn:
+            conn.execute('PRAGMA foreign_keys=ON')
+            conn.execute('BEGIN IMMEDIATE')
+            if conn.execute('SELECT 1 FROM слов_клейм_факт WHERE id=?',(record_id,)).fetchone() is None:
+                return jsonify(success=False, message='Запись не найдена.'), 404
+            roster = _pilot_individual_welders(conn)
+            if any(i not in roster for i in ids):
+                return jsonify(success=False, message='Выбирай только отдельных сварщиков из реестра.'), 400
+            conn.execute('DELETE FROM weld_dictionary_participants WHERE dictionary_id=?', (record_id,))
+            conn.execute('UPDATE слов_клейм_факт SET ФИО=? WHERE id=?',(str(ids[0]) if len(ids)==1 else None, record_id))
+            if len(ids)==2:
+                conn.executemany('INSERT INTO weld_dictionary_participants (dictionary_id,welder_id) VALUES (?,?)', [(record_id,i) for i in ids])
+        return jsonify(success=True, message='Сохранено в тестовой копии.', welder_ids=sorted(ids))
+    except sqlite3.DatabaseError:
+        logger.exception('Pilot dictionary save failed')
+        return jsonify(success=False, message='Не удалось сохранить участников.'), 500
+    finally:
         conn.close()
-        
-        logger.info(f'Обновлена запись слов_клейм_факт с ID: {record_id}')
-        return jsonify({'success': True, 'message': 'Запись успешно обновлена'})
-        
-    except Exception as e:
-        logger.error(f'Ошибка обновления записи слов_клейм_факт {record_id}: {e}')
-        return jsonify({'success': False, 'message': str(e)})
+
+def _pilot_individual_welders(conn):
+    return {i: value for i,value in conn.execute('SELECT id_fio,ФИО FROM ФИО_свар') if i != 85 and value and value.strip() and not re.search(r'[/;+|\r\n]',value)}
+
+@app.get('/api/pilot-welder-options')
+def pilot_welder_options():
+    conn = get_db_connection()
+    if conn is None:
+        return jsonify(success=False, message='Тестовая база недоступна.'), 503
+    try:
+        data=_pilot_individual_welders(conn)
+        return jsonify(success=True,welders=[{'id':i,'name':data[i]} for i in sorted(data,key=lambda i:(data[i].casefold(),i))])
+    finally:
+        conn.close()
+
 
 @app.route('/api/slov_kleimo_fact/<int:record_id>', methods=['DELETE'])
 def api_delete_slov_kleimo_fact_record(record_id):
@@ -9995,7 +10031,10 @@ def api_add_fio_svar():
         if not data or 'ФИО' not in data:
             return jsonify({'success': False, 'message': 'Не указано ФИО для добавления'})
         
-        fio_text = fio_svar_import.fio_display(data.get('ФИО'))
+        raw_fio = data.get('ФИО')
+        fio_text = fio_svar_import.fio_display(raw_fio)
+        if fio_svar_import.is_combined_fio(raw_fio, fio_text):
+            return jsonify({'success': False, 'message': fio_svar_import.SINGLE_FIO_MESSAGE})
         if not fio_text or not fio_svar_import._looks_like_name(fio_text):
             return jsonify({'success': False, 'message': 'Укажите ФИО'})
 
@@ -10171,7 +10210,9 @@ def api_fio_svar_excel_import():
         if error_response is not None:
             return error_response
 
-        values, file_stats = fio_svar_import.collect_unique(loaded['df'], excel_column)
+        values, file_stats = fio_svar_import.collect_unique(
+            loaded['df'], excel_column, header_row=loaded['header_row'],
+        )
         conn = get_db_connection()
         if not conn:
             return jsonify({'success': False, 'message': 'Ошибка подключения к базе данных'})
